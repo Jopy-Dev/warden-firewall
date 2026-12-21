@@ -1,0 +1,5 @@
+# Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Project terms that are words, not code identifiers. ".." keeps clippy's default list.
+doc-valid-idents = ["PoC", "PoCs", ".."]

@@ -1,0 +1,7 @@
+# Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Link the C runtime statically: Windows does not ship vcruntime140.dll (absent in Windows Sandbox,
+# measured 2026-12-21), and warden must not require the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

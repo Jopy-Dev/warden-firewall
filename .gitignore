@@ -1,0 +1,8 @@
+# Rust build output of the proof-of-concept workspace
+/poc/target/
+
+# PoC run results (may contain machine-specific data)
+/poc/out/
+
+# Local lint tooling (virtual environments, downloaded tools)
+/.tools/

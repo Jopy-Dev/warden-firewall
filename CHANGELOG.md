@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `svc-inventory`: lists every Win32 service with its hosting process, service SID, SID type, and expected enforcement status.
+- `wfp-lab`: adds, lists, holds, deletes, and recovers WFP filters under a dedicated test provider; lists sublayers and process token SIDs.
+- `lab-svc`: test service host for own-process and shared-process filtering experiments.
+- `poc-log`: structured JSON Lines logging with named Win32, Winsock, and WFP error codes.
+- `poc-win`: shared Win32 helpers for strings, registry reads, SIDs, and timestamps.
+- Windows Sandbox runner and PoC scripts for own-process and shared-process service filtering, filter precedence, and filter lifetimes.
+- Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
+- GPL-3.0 license, NOTICE file, and license headers in every source file.

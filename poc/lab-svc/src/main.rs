@@ -1,0 +1,282 @@
+// Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! M1 proof of concept: a Windows service host for controlled service-SID experiments.
+//!
+//! One executable hosts the services `WardenLabA`, `WardenLabB`, and `WardenLabC`. Register them with
+//! `sc.exe create <name> type= own|share binPath= "<path>\lab-svc.exe own|shared"`; services with the
+//! same binPath and `type= share` run in one process. While running, each service connects to the TCP
+//! endpoint in `HKLM\SYSTEM\CurrentControlSet\Services\<name>\Parameters\Target` (`ip:port`, default
+//! `8.8.4.4:443`) every `IntervalMs` (default 1000) and logs each attempt to
+//! `<LogDir>\lab-svc-<name>.jsonl` (`LogDir` default `C:\poc\out`).
+//!
+//! Started outside the Service Control Manager, it prints usage and exits with code 2.
+
+use std::ffi::c_void;
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use poc_log::Logger;
+use serde_json::json;
+use windows_sys::core::PWSTR;
+use windows_sys::Win32::System::Services::{
+    RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW,
+    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
+    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING,
+    SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING,
+    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS,
+};
+
+const SERVICE_NAMES: [&str; 3] = ["WardenLabA", "WardenLabB", "WardenLabC"];
+const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
+const NO_ERROR: u32 = 0;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+const DEFAULT_TARGET: &str = "8.8.4.4:443";
+const DEFAULT_INTERVAL_MS: u32 = 1000;
+const MIN_INTERVAL_MS: u32 = 100;
+const DEFAULT_LOG_DIR: &str = r"C:\poc\out";
+/// Wait hint reported to the SCM while starting or stopping.
+const PENDING_WAIT_HINT_MS: u32 = 3000;
+/// Longest single wait; the loop keeps waiting until a stop arrives.
+const STOP_WAIT_SLICE: Duration = Duration::from_hours(1);
+const EXIT_USAGE: i32 = 2;
+
+#[cfg(test)]
+mod tests;
+
+static SERVICE_TYPE: AtomicU32 = AtomicU32::new(SERVICE_WIN32_OWN_PROCESS);
+
+struct ServiceState {
+    name: String,
+    status_handle: AtomicUsize,
+    stop: (Mutex<bool>, Condvar),
+}
+
+impl ServiceState {
+    fn new(name: String) -> ServiceState {
+        ServiceState {
+            name,
+            status_handle: AtomicUsize::new(0),
+            stop: (Mutex::new(false), Condvar::new()),
+        }
+    }
+
+    fn set_status(&self, state: u32) {
+        let running = state == SERVICE_RUNNING;
+        let settled = running || state == SERVICE_STOPPED;
+        let status = SERVICE_STATUS {
+            dwServiceType: SERVICE_TYPE.load(Ordering::Relaxed),
+            dwCurrentState: state,
+            dwControlsAccepted: if running {
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+            } else {
+                0
+            },
+            dwWin32ExitCode: NO_ERROR,
+            dwServiceSpecificExitCode: 0,
+            dwCheckPoint: 0,
+            dwWaitHint: if settled { 0 } else { PENDING_WAIT_HINT_MS },
+        };
+        let handle: SERVICE_STATUS_HANDLE =
+            self.status_handle.load(Ordering::Acquire) as SERVICE_STATUS_HANDLE;
+        // SAFETY: the handle came from RegisterServiceCtrlHandlerExW; `status` is a valid local.
+        unsafe { SetServiceStatus(handle, &raw const status) };
+    }
+
+    fn request_stop(&self) {
+        let (lock, signal) = &self.stop;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        signal.notify_all();
+    }
+
+    /// Waits up to `timeout`; returns true when a stop was requested.
+    fn wait_stop(&self, timeout: Duration) -> bool {
+        let (lock, signal) = &self.stop;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let (guard, _timeout) = signal
+            .wait_timeout_while(guard, timeout, |stopped| !*stopped)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard
+    }
+
+    fn wait_until_stopped(&self) {
+        while !self.wait_stop(STOP_WAIT_SLICE) {}
+    }
+}
+
+/// Probe settings from `HKLM\SYSTEM\CurrentControlSet\Services\<name>\Parameters`.
+struct ProbeConfig {
+    target_text: String,
+    interval: Duration,
+    log_dir: String,
+}
+
+impl ProbeConfig {
+    fn read(service: &str) -> ProbeConfig {
+        let key = format!(r"SYSTEM\CurrentControlSet\Services\{service}\Parameters");
+        let interval_ms =
+            poc_win::registry_dword(&key, "IntervalMs").unwrap_or(DEFAULT_INTERVAL_MS);
+        ProbeConfig {
+            target_text: poc_win::registry_string(&key, "Target")
+                .unwrap_or_else(|| DEFAULT_TARGET.into()),
+            interval: Duration::from_millis(u64::from(interval_ms.max(MIN_INTERVAL_MS))),
+            log_dir: poc_win::registry_string(&key, "LogDir")
+                .unwrap_or_else(|| DEFAULT_LOG_DIR.into()),
+        }
+    }
+}
+
+/// One connection attempt, logged as a `probe` event.
+fn probe_once(log: &Logger, service: &str, attempt: u64, target: &SocketAddr, target_text: &str) {
+    let started = Instant::now();
+    let result = TcpStream::connect_timeout(target, CONNECT_TIMEOUT);
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match result {
+        Ok(stream) => {
+            drop(stream);
+            log.event(
+                "probe",
+                "connected",
+                json!({ "service": service, "attempt": attempt, "target": target_text, "elapsed_ms": elapsed_ms }),
+            );
+        }
+        Err(error) => {
+            let code = error.raw_os_error().and_then(|c| u32::try_from(c).ok());
+            log.event(
+                "probe",
+                "failed",
+                json!({
+                    "service": service,
+                    "attempt": attempt,
+                    "target": target_text,
+                    "elapsed_ms": elapsed_ms,
+                    "error": code.map(poc_log::error_value),
+                    "kind": format!("{:?}", error.kind()),
+                }),
+            );
+        }
+    }
+}
+
+fn probe_loop(state: &ServiceState) {
+    let config = ProbeConfig::read(&state.name);
+    let log_path = PathBuf::from(&config.log_dir).join(format!("lab-svc-{}.jsonl", state.name));
+    let log = Logger::open(Some(&log_path), "lab-svc");
+    let target: Option<SocketAddr> = config.target_text.parse().ok();
+    log.event(
+        "service.start",
+        if target.is_some() { "ok" } else { "error" },
+        json!({
+            "service": state.name,
+            "target": config.target_text,
+            "interval_ms": u64::try_from(config.interval.as_millis()).unwrap_or(u64::MAX),
+            "service_type": SERVICE_TYPE.load(Ordering::Relaxed),
+        }),
+    );
+    let Some(target) = target else {
+        state.wait_until_stopped();
+        return;
+    };
+    let mut attempt: u64 = 0;
+    loop {
+        attempt += 1;
+        probe_once(&log, &state.name, attempt, &target, &config.target_text);
+        if state.wait_stop(config.interval) {
+            break;
+        }
+    }
+    log.event(
+        "service.stop",
+        "ok",
+        json!({ "service": state.name, "attempts": attempt }),
+    );
+}
+
+unsafe extern "system" fn control_handler(
+    control: u32,
+    _event: u32,
+    _data: *mut c_void,
+    context: *mut c_void,
+) -> u32 {
+    // SAFETY: `context` is the leaked Arc<ServiceState> registered in service_main; it lives until
+    // the process exits.
+    let state = unsafe { &*context.cast::<ServiceState>() };
+    match control {
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            state.set_status(SERVICE_STOP_PENDING);
+            state.request_stop();
+            NO_ERROR
+        }
+        SERVICE_CONTROL_INTERROGATE => NO_ERROR,
+        _ => ERROR_CALL_NOT_IMPLEMENTED,
+    }
+}
+
+unsafe extern "system" fn service_main(arg_count: u32, args: *mut PWSTR) {
+    let name = if arg_count > 0 && !args.is_null() {
+        // SAFETY: the SCM passes at least one argument, the NUL-terminated service name.
+        unsafe { poc_win::from_wide(*args) }
+    } else {
+        String::from("unknown")
+    };
+    let state = Arc::new(ServiceState::new(name.clone()));
+    // Leaked on purpose: the control handler may run until the process exits.
+    let context = Arc::into_raw(Arc::clone(&state)).cast::<c_void>();
+    let service_name = poc_win::wide(&name);
+    // SAFETY: NUL-terminated name, a valid handler, and a context that outlives the registration.
+    let handle = unsafe {
+        RegisterServiceCtrlHandlerExW(service_name.as_ptr(), Some(control_handler), context)
+    };
+    if handle.is_null() {
+        return;
+    }
+    state
+        .status_handle
+        .store(handle as usize, Ordering::Release);
+    state.set_status(SERVICE_START_PENDING);
+
+    let worker_state = Arc::clone(&state);
+    let worker = std::thread::spawn(move || probe_loop(&worker_state));
+    state.set_status(SERVICE_RUNNING);
+    state.wait_until_stopped();
+    let _ = worker.join();
+    state.set_status(SERVICE_STOPPED);
+}
+
+fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("own") => SERVICE_TYPE.store(SERVICE_WIN32_OWN_PROCESS, Ordering::Relaxed),
+        Some("shared") => SERVICE_TYPE.store(SERVICE_WIN32_SHARE_PROCESS, Ordering::Relaxed),
+        _ => {
+            eprintln!("usage: lab-svc.exe own|shared   (started by the Service Control Manager)");
+            std::process::exit(EXIT_USAGE);
+        }
+    }
+
+    let mut names: Vec<Vec<u16>> = SERVICE_NAMES.iter().map(|n| poc_win::wide(n)).collect();
+    let mut table: Vec<SERVICE_TABLE_ENTRYW> = names
+        .iter_mut()
+        .map(|n| SERVICE_TABLE_ENTRYW {
+            lpServiceName: n.as_mut_ptr(),
+            lpServiceProc: Some(service_main),
+        })
+        .collect();
+    table.push(SERVICE_TABLE_ENTRYW {
+        lpServiceName: null_mut(),
+        lpServiceProc: None,
+    });
+
+    // SAFETY: the table and its names live until the dispatcher returns; the table is NULL-terminated.
+    if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 {
+        eprintln!(
+            "lab-svc: StartServiceCtrlDispatcherW failed: {}",
+            poc_log::error_value(poc_win::last_error())
+        );
+        eprintln!("usage: register with sc.exe; see the source header");
+        std::process::exit(EXIT_USAGE);
+    }
+}

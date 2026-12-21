@@ -1,0 +1,57 @@
+# Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
+# SPDX-License-Identifier: GPL-3.0-only
+
+# cargo-deny 0.19 policy for the PoC workspace. Keys follow the template from `cargo deny init`.
+# Run: cargo deny check            (from this folder)
+
+[graph]
+# The tools target Windows only; checking other targets would add crates that are never built.
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# RustSec advisories. Defaults deny vulnerabilities, unmaintained, and unsound crates.
+# Every ignore entry needs a reason.
+ignore = []
+
+[licenses]
+# Licenses of the current third-party dependency tree, all compatible with GPL-3.0.
+# The license policy is the project owner's: a new license is reported for their decision.
+allow = ["MIT", "Apache-2.0", "Unlicense", "Unicode-3.0"]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# Workspace crates are `publish = false` and GPL-3.0-only; the license check covers dependencies.
+ignore = true
+registries = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Internal path dependencies of unpublished workspace crates carry no version; registry
+# dependencies must still pin one.
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+allow-workspace = false
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []
