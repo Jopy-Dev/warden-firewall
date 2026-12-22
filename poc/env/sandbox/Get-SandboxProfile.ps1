@@ -16,6 +16,9 @@ SPDX-License-Identifier: GPL-3.0-only
 
 [CmdletBinding()]
 param(
+    # Passed by Invoke-SandboxPoc.ps1 to every script it runs; recorded in the profile.
+    [int]$Phase = 1,
+
     # Public host for the outbound TCP 443 reachability check.
     [string]$ReachabilityHost = '1.1.1.1'
 )
@@ -45,12 +48,14 @@ $services = foreach ($n in $names) {
 
 $dnsStart = Get-Date
 $dns = try { [bool](Resolve-DnsName -Name 'www.microsoft.com' -DnsOnly -ErrorAction Stop) } catch { "error: $($_.Exception.Message)" }
+$dnsSeconds = [math]::Round(((Get-Date) - $dnsStart).TotalSeconds, 1)
 
 $addresses = Get-NetIPAddress |
     Where-Object { $_.InterfaceAlias -notmatch 'Loopback' } |
     ForEach-Object { '{0} {1}/{2}' -f $_.AddressFamily, $_.IPAddress, $_.PrefixLength }
 
 $report = [ordered]@{
+    phase                        = $Phase
     whoami                       = (whoami)
     caption                      = $os.Caption
     build                        = $os.BuildNumber
@@ -68,7 +73,7 @@ $report = [ordered]@{
     addresses                    = @($addresses)
     tcp443_ipv4                  = (Test-NetConnection -ComputerName $ReachabilityHost -Port 443 -WarningAction SilentlyContinue).TcpTestSucceeded
     dns_resolve                  = $dns
-    dns_seconds                  = [math]::Round(((Get-Date) - $dnsStart).TotalSeconds, 1)
+    dns_seconds                  = $dnsSeconds
 }
 $report | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $out 'profile.json') -Encoding UTF8
 

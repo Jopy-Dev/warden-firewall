@@ -27,3 +27,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `svc-inventory` no longer reports a service without a service SID as independent when another service uses the same executable.
+- `Get-SandboxProfile.ps1` now runs through the sandbox runner: it accepts the phase parameter, and its DNS time covers the lookup alone.
