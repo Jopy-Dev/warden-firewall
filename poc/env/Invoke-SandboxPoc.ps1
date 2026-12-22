@@ -9,7 +9,8 @@ Runs on the host without elevation. Steps:
 2. Creates a run folder under -ResultRoot, copies the PoC script (as run.ps1) and -CopyPath files into it.
 3. Starts a sandbox with that folder mapped read-write at C:\poc (no window is shown).
 4. Runs C:\poc\run.ps1 -Phase 1 as SYSTEM with wsb exec. wsb exec returns only the exit code, so PoC
-   scripts write their results to C:\poc\out.
+   scripts write their results to C:\poc\out, and the console output of each phase goes to
+   C:\poc\out\console-phase<N>.txt.
 5. With -Phases greater than 1: when a phase leaves C:\poc\out\restart-requested.txt, restarts the
    sandbox from inside (state survives such restarts since Windows 11 22H2), waits for it, and runs the
    next phase with -Phase N.
@@ -109,7 +110,8 @@ $script:execOutput = ''
 $restartFile = Join-Path $runFolder 'out\restart-requested.txt'
 try {
     for ($phase = 1; $phase -le $Phases; $phase++) {
-        $command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\poc\run.ps1 -Phase $phase"
+        $command = "cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\poc\run.ps1 -Phase $phase"
+        $command += " > C:\poc\out\console-phase$phase.txt 2>&1"
         $guestExitCode = Invoke-GuestCommand -Id $sandboxId -Command $command -TimeoutSeconds $ReadyTimeoutSeconds
         $phaseExitCodes += $guestExitCode
         if ($null -eq $guestExitCode -or $phase -eq $Phases -or -not (Test-Path -LiteralPath $restartFile)) {

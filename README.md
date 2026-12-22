@@ -15,9 +15,10 @@ The project is in its proof-of-concept phase. There is no firewall application y
 - **`lab-svc`** hosts the test services `WardenLabA`, `WardenLabB`, and `WardenLabC` in their own processes or one shared process. Each running service opens a TCP connection to a configured target every second and logs the result.
 - **`poc-win`** holds the shared Win32 helpers: UTF-16 strings, registry reads, SID strings and account names, service SIDs, and UTC timestamps.
 - **`poc-log`** writes structured JSON Lines logs with UTC timestamps, run IDs, and named Win32, Winsock, and WFP error codes, and replaces the user profile path with `%USERPROFILE%`.
-- **`Invoke-SandboxPoc.ps1`** runs a PoC script as SYSTEM in a fresh headless Windows Sandbox, supports restarts between phases, and copies all logs and a `summary.json` verdict back to the host. Included PoC scripts:
+- **`Invoke-SandboxPoc.ps1`** runs a PoC script as SYSTEM in a fresh headless Windows Sandbox, supports restarts between phases, and copies all logs, the console output of each phase, and a `summary.json` verdict back to the host. Included PoC scripts:
   - `Poc01-OwnProcessService.ps1`: a filter on one service SID blocks only that own-process service.
   - `Poc02-SharedProcessService.ps1`: a service SID filter in a shared process affects every co-hosted service.
+  - `Poc04-ServiceSidOptIn.ps1`: what happens when a service without a service SID is given one: filtering, process tokens, whether Windows services still start (those hosted in `lsass.exe` included), and whether the change can be reverted.
   - `Poc07-Precedence.ps1`: filter weights, condition combination, and interaction with Windows Defender Firewall rules.
   - `Poc08-Lifetime.ps1`: dynamic-session filters after process termination; persistent and static filters across a restart.
 
@@ -59,7 +60,7 @@ cargo build --release
 .\poc\env\Invoke-SandboxPoc.ps1 -PocScript .\poc\env\sandbox\Poc01-OwnProcessService.ps1 -CopyPath .\poc\target\release\wfp-lab.exe, .\poc\target\release\lab-svc.exe, .\poc\env\sandbox\PocCommon.ps1
 ```
 
-`Poc08-Lifetime.ps1` needs `-Phases 2`. The run folder under `poc\out\` holds every log and `out\summary.json` with the verdict. `wfp-lab recover` deletes every object of the test provider. Each script documents its parameters: `Get-Help .\poc\env\Invoke-SandboxPoc.ps1 -Full`.
+`Poc08-Lifetime.ps1` needs `-Phases 2`. `Poc04-ServiceSidOptIn.ps1` needs `-Phases 3` and `.\poc\target\release\svc-inventory.exe` added to `-CopyPath`; it changes the configuration of Windows services, so run it only in the sandbox. The run folder under `poc\out\` holds every log and `out\summary.json` with the verdict. `wfp-lab recover` deletes every object of the test provider. Each script documents its parameters: `Get-Help .\poc\env\Invoke-SandboxPoc.ps1 -Full`.
 
 ## Running Tests
 
