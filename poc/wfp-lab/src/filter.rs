@@ -4,7 +4,6 @@
 //! Filter specifications and the memory their WFP conditions point to.
 
 use std::mem::zeroed;
-use std::net::Ipv4Addr;
 use std::ptr::null_mut;
 
 use poc_win::{last_error, wide};
@@ -13,24 +12,26 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmGetAppIdFromFileName0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ALE_USER_ID,
-    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
-    FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_NONE,
-    FWPM_FILTER_FLAG_PERSISTENT, FWP_ACTION_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE,
-    FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE,
-    FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK,
+    FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
+    FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT,
+    FWPM_FILTER_FLAG_NONE, FWPM_FILTER_FLAG_PERSISTENT, FWP_ACTION_TYPE, FWP_BYTE_BLOB,
+    FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE, FWP_MATCH_EQUAL,
+    FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK,
+    FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
 
+use crate::address::Subnet;
 use crate::engine::{check, free_entries, Failure};
 use crate::keys::{action_name, guid_string, layer_name};
 
 /// Win32 `ERROR_NONE_MAPPED`: the service name does not resolve to a service SID.
 const ERROR_NONE_MAPPED: u32 = 1332;
 
-/// A filter to add. IPv4 addresses and masks are in host byte order, as WFP expects.
+/// A filter to add.
 pub struct FilterSpec {
     pub name: String,
     pub layer: GUID,
@@ -41,8 +42,9 @@ pub struct FilterSpec {
     pub service: Option<String>,
     pub sid: Option<String>,
     pub app: Option<String>,
-    pub remote: Vec<(u32, u32)>,
+    pub remote: Vec<Subnet>,
     pub remote_port: Option<u16>,
+    pub local_port: Option<u16>,
     pub protocol: Option<u8>,
 }
 
@@ -81,7 +83,8 @@ pub struct ConditionStorage {
     sd_blobs: Vec<FWP_BYTE_BLOB>,
     sd_buffers: Vec<PSECURITY_DESCRIPTOR>,
     app_ids: Vec<*mut FWP_BYTE_BLOB>,
-    addresses: Vec<FWP_V4_ADDR_AND_MASK>,
+    subnets_v4: Vec<FWP_V4_ADDR_AND_MASK>,
+    subnets_v6: Vec<FWP_V6_ADDR_AND_MASK>,
     pub weight: Option<u64>,
     sid_strings: Vec<String>,
 }
@@ -103,14 +106,9 @@ impl ConditionStorage {
         if let Some(path) = &spec.app {
             storage.push_app_id(path)?;
         }
-        storage.addresses = spec
-            .remote
-            .iter()
-            .map(|(addr, mask)| FWP_V4_ADDR_AND_MASK {
-                addr: *addr,
-                mask: *mask,
-            })
-            .collect();
+        for subnet in &spec.remote {
+            storage.push_subnet(*subnet);
+        }
         Ok(storage)
     }
 
@@ -136,20 +134,17 @@ impl ConditionStorage {
                 },
             ));
         }
-        for address in &mut self.addresses {
-            let pointer: *mut FWP_V4_ADDR_AND_MASK = address;
-            conditions.push(condition(
-                FWPM_CONDITION_IP_REMOTE_ADDRESS,
-                FWP_V4_ADDR_MASK,
-                |v| {
-                    v.v4AddrMask = pointer;
-                },
-            ));
-        }
-        if let Some(port) = spec.remote_port {
-            conditions.push(condition(FWPM_CONDITION_IP_REMOTE_PORT, FWP_UINT16, |v| {
-                v.uint16 = port;
-            }));
+        self.push_remote_conditions(&mut conditions);
+        let ports = [
+            (FWPM_CONDITION_IP_REMOTE_PORT, spec.remote_port),
+            (FWPM_CONDITION_IP_LOCAL_PORT, spec.local_port),
+        ];
+        for (field, port) in ports {
+            if let Some(port) = port {
+                conditions.push(condition(field, FWP_UINT16, |v| {
+                    v.uint16 = port;
+                }));
+            }
         }
         if let Some(protocol) = spec.protocol {
             conditions.push(condition(FWPM_CONDITION_IP_PROTOCOL, FWP_UINT8, |v| {
@@ -157,6 +152,36 @@ impl ConditionStorage {
             }));
         }
         conditions
+    }
+
+    /// WFP accepts IPv4 subnets only at IPv4 layers and IPv6 subnets only at IPv6 layers.
+    fn push_remote_conditions(&mut self, conditions: &mut Vec<FWPM_FILTER_CONDITION0>) {
+        let field = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+        for subnet in &mut self.subnets_v4 {
+            let pointer: *mut FWP_V4_ADDR_AND_MASK = subnet;
+            conditions.push(condition(field, FWP_V4_ADDR_MASK, |v| {
+                v.v4AddrMask = pointer;
+            }));
+        }
+        for subnet in &mut self.subnets_v6 {
+            let pointer: *mut FWP_V6_ADDR_AND_MASK = subnet;
+            conditions.push(condition(field, FWP_V6_ADDR_MASK, |v| {
+                v.v6AddrMask = pointer;
+            }));
+        }
+    }
+
+    fn push_subnet(&mut self, subnet: Subnet) {
+        match subnet {
+            Subnet::V4 { address, mask } => self.subnets_v4.push(FWP_V4_ADDR_AND_MASK {
+                addr: address,
+                mask,
+            }),
+            Subnet::V6 { address, prefix } => self.subnets_v6.push(FWP_V6_ADDR_AND_MASK {
+                addr: address,
+                prefixLength: prefix,
+            }),
+        }
     }
 
     /// Security descriptor granting `FWP_ACTRL_MATCH_FILTER` ("CC") to the SID, the access right
@@ -222,11 +247,7 @@ pub fn describe_added(
     condition_count: usize,
     dynamic: bool,
 ) -> Value {
-    let remote: Vec<String> = spec
-        .remote
-        .iter()
-        .map(|(address, mask)| format!("{}/{}", Ipv4Addr::from(*address), mask.count_ones()))
-        .collect();
+    let remote: Vec<String> = spec.remote.iter().map(ToString::to_string).collect();
     json!({
         "name": spec.name,
         "filter_key": guid_string(key),
@@ -241,6 +262,7 @@ pub fn describe_added(
         "app": spec.app.as_deref().map(poc_log::redact),
         "remote": remote,
         "remote_port": spec.remote_port,
+        "local_port": spec.local_port,
         "protocol": spec.protocol,
         "conditions": condition_count,
         "dynamic_session": dynamic,

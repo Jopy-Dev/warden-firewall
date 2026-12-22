@@ -9,7 +9,8 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT,
 };
 
-use crate::args::{load_options, parse_address, parse_protocol, Args};
+use crate::address::{parse_subnet, Subnet};
+use crate::args::{load_options, parse_protocol, Args};
 use crate::etw::describe_payload;
 use crate::filter::FilterSpec;
 use crate::keys::{
@@ -30,6 +31,7 @@ fn spec(persistent: bool, hard: bool) -> FilterSpec {
         app: None,
         remote: Vec::new(),
         remote_port: None,
+        local_port: None,
         protocol: None,
     }
 }
@@ -55,7 +57,9 @@ fn filter_key_sets_uuid_version_and_variant() {
 
 #[test]
 fn layer_names_round_trip() {
-    for name in ["connect4", "connect6", "accept4", "accept6"] {
+    for name in [
+        "connect4", "connect6", "accept4", "accept6", "listen4", "listen6",
+    ] {
         let guid = layer_from_name(name).expect("known layer");
         assert_eq!(layer_name(&guid), name);
     }
@@ -81,17 +85,30 @@ fn addresses_become_host_order_address_and_mask() {
         ("10.1.2.3/8", (0x0a00_0000, 0xff00_0000)),
         ("1.2.3.4/0", (0, 0)),
     ];
+    for (text, (address, mask)) in cases {
+        let expected = Subnet::V4 { address, mask };
+        assert_eq!(parse_subnet(text), Ok(expected), "{text}");
+    }
+}
+
+#[test]
+fn ipv6_subnets_clear_the_host_bits() {
+    let cases = [
+        ("::1", "::1/128"),
+        ("2001:db8:ffff::1/33", "2001:db8:8000::/33"),
+        ("fe80::1/0", "::/0"),
+    ];
     for (text, expected) in cases {
-        assert_eq!(parse_address(text), Ok(expected), "{text}");
+        let subnet = parse_subnet(text).expect("valid subnet");
+        assert_eq!(subnet.to_string(), expected, "{text}");
     }
 }
 
 #[test]
 fn invalid_addresses_are_rejected() {
-    assert!(parse_address("1.2.3.4/33").is_err());
-    assert!(parse_address("1.2.3.4/x").is_err());
-    assert!(parse_address("1.2.3/8").is_err());
-    assert!(parse_address("::1").is_err());
+    for text in ["1.2.3.4/33", "1.2.3.4/x", "1.2.3/8", "::1/129", "::g", ""] {
+        assert!(parse_subnet(text).is_err(), "{text}");
+    }
 }
 
 #[test]

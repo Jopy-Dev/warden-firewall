@@ -3,13 +3,14 @@
 
 //! The parts of a WFP net event that a monitor needs, copied out of the event callback.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, SocketAddr};
 
 use poc_win::filetime_ticks;
 use serde_json::{json, Value};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_NET_EVENT5, FWPM_NET_EVENT_HEADER3, FWPM_NET_EVENT_TYPE,
     FWPM_NET_EVENT_TYPE_CLASSIFY_ALLOW, FWPM_NET_EVENT_TYPE_CLASSIFY_DROP, FWP_IP_VERSION_V4,
+    FWP_IP_VERSION_V6,
 };
 
 use crate::stats::age_us;
@@ -20,15 +21,15 @@ pub struct Source {
     pub kind: FWPM_NET_EVENT_TYPE,
     pub filter_id: u64,
     pub layer_id: u16,
+    pub protocol: u8,
     pub loopback: bool,
 }
 
 pub struct NetEvent {
     pub source: Source,
     flags: u32,
-    protocol: u8,
-    /// Local and remote endpoint; IPv4 only, `None` for IPv6.
-    endpoints: Option<(Ipv4Addr, u16, Ipv4Addr, u16)>,
+    /// Local and remote endpoint; `None` when the event has no IP version.
+    endpoints: Option<(SocketAddr, SocketAddr)>,
     app_id: Vec<u8>,
     user: Option<String>,
     pub age_us: u64,
@@ -37,6 +38,7 @@ pub struct NetEvent {
 fn source(event: &FWPM_NET_EVENT5) -> Source {
     let mut source = Source {
         kind: event.r#type,
+        protocol: event.header.ipProtocol,
         ..Source::default()
     };
     // SAFETY: the type tag selects the union member, and BFE passes a valid pointer for it.
@@ -60,22 +62,27 @@ fn source(event: &FWPM_NET_EVENT5) -> Source {
     source
 }
 
-fn endpoints(header: &FWPM_NET_EVENT_HEADER3) -> Option<(Ipv4Addr, u16, Ipv4Addr, u16)> {
-    if header.ipVersion != FWP_IP_VERSION_V4 {
-        return None;
-    }
-    // SAFETY: the IP version says the unions hold IPv4 addresses, in host byte order.
-    let (local, remote) = unsafe {
-        (
-            header.Anonymous1.localAddrV4,
-            header.Anonymous2.remoteAddrV4,
-        )
+fn endpoints(header: &FWPM_NET_EVENT_HEADER3) -> Option<(SocketAddr, SocketAddr)> {
+    let (local, remote): (IpAddr, IpAddr) = match header.ipVersion {
+        // SAFETY: the IP version says the unions hold IPv4 addresses, in host byte order.
+        FWP_IP_VERSION_V4 => unsafe {
+            (
+                IpAddr::V4(header.Anonymous1.localAddrV4.into()),
+                IpAddr::V4(header.Anonymous2.remoteAddrV4.into()),
+            )
+        },
+        // SAFETY: the IP version says the unions hold IPv6 addresses, as bytes in network order.
+        FWP_IP_VERSION_V6 => unsafe {
+            (
+                IpAddr::from(header.Anonymous1.localAddrV6.byteArray16),
+                IpAddr::from(header.Anonymous2.remoteAddrV6.byteArray16),
+            )
+        },
+        _ => return None,
     };
     Some((
-        Ipv4Addr::from(local),
-        header.localPort,
-        Ipv4Addr::from(remote),
-        header.remotePort,
+        SocketAddr::new(local, header.localPort),
+        SocketAddr::new(remote, header.remotePort),
     ))
 }
 
@@ -98,7 +105,6 @@ pub fn copy_event(event: &FWPM_NET_EVENT5) -> NetEvent {
     NetEvent {
         source: source(event),
         flags: header.flags,
-        protocol: header.ipProtocol,
         endpoints: endpoints(header),
         app_id,
         user,
@@ -117,10 +123,8 @@ pub fn kind_name(kind: FWPM_NET_EVENT_TYPE) -> String {
 pub fn describe_event(event: &NetEvent) -> Value {
     json!({
         "flags": format!("{:#x}", event.flags),
-        "protocol": event.protocol,
-        "endpoints": event.endpoints.map(|(local, local_port, remote, remote_port)| {
-            format!("{local}:{local_port} -> {remote}:{remote_port}")
-        }),
+        "protocol": event.source.protocol,
+        "endpoints": event.endpoints.map(|(local, remote)| format!("{local} -> {remote}")),
         "app": poc_win::decode_wide(&event.app_id),
         "user": event.user,
         "age_us": event.age_us,

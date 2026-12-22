@@ -15,6 +15,10 @@ Runs on the host without elevation. Steps:
    sandbox from inside (state survives such restarts since Windows 11 22H2), waits for it and for the
    mapped folder, and runs the next phase with -Phase N.
 6. Stops the sandbox, which deletes all its state, and writes run.json with the run metadata.
+With -PeerScript, that script runs on the host during the whole run, without elevation and with
+-RunFolder as its only argument, to act as another computer in the sandbox's network. It is stopped
+with the sandbox. The run folder keeps a copy of it; the original is what runs, because the sandbox
+can write to the run folder.
 
 Facts this relies on: wsb start, exec (--run-as System), list, stop (Microsoft Learn, Windows Sandbox
 command line, verified 2026-12); headless start and SYSTEM execution measured on 2026-12-21.
@@ -38,6 +42,9 @@ param(
     [string]$PocScript,
 
     [string[]]$CopyPath = @(),
+
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string]$PeerScript,
 
     [string]$ResultRoot = (Join-Path $PSScriptRoot '..\out'),
 
@@ -125,7 +132,15 @@ $phaseExitCodes = @()
 $folderChecks = @()
 $script:execOutput = ''
 $restartFile = Join-Path $runFolder 'out\restart-requested.txt'
+$peer = $null
 try {
+    if ($PeerScript) {
+        Copy-Item -LiteralPath $PeerScript -Destination $runFolder
+        $peerPath = (Resolve-Path -LiteralPath $PeerScript).Path
+        $peer = Start-Process -FilePath (Get-Process -Id $PID).Path -PassThru -WindowStyle Hidden `
+            -ArgumentList '-NoProfile', '-File', "`"$peerPath`"", '-RunFolder', "`"$runFolder`"" `
+            -RedirectStandardError (Join-Path $runFolder 'out\peer.err.txt')
+    }
     for ($phase = 1; $phase -le $Phases; $phase++) {
         $command = "cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\poc\run.ps1 -Phase $phase"
         $command += " > C:\poc\out\console-phase$phase.txt 2>&1"
@@ -146,6 +161,7 @@ try {
 }
 finally {
     wsb stop --id $sandboxId | Out-Null
+    if ($peer -and -not $peer.HasExited) { Stop-Process -Id $peer.Id }
 }
 $execOutput = $script:execOutput
 
@@ -160,6 +176,7 @@ $run = [pscustomobject]@{
     host_build      = (Get-CimInstance -ClassName Win32_OperatingSystem).BuildNumber
     memory_mb       = $MemoryMB
     networking      = $Networking
+    peer_script     = $PeerScript
     started         = $started.ToString('o')
     duration_s      = [int]((Get-Date) - $started).TotalSeconds
 }

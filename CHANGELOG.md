@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lab-svc` endpoint mode and PoC script `Poc05-Attribution.ps1`: measure how often the attribution is right.
 - `skeleton-rs` and `skeleton-cpp`: the smallest useful engine and window of a firewall in Rust and in C++, with the same Windows calls.
 - `Poc10-Footprint.ps1` and `Measure-DesktopFootprint.ps1`: measure memory, CPU time, and startup of both skeletons and check that they did the same work.
+- `wfp-lab`: IPv6 addresses and prefixes, listen layers, a local-port condition, and events with IPv6 endpoints, protocol, and layer.
+- `lab-svc` probe lists for TCP and UDP over IPv4 and IPv6, with new and with open connections, and an echo server that answers them.
+- PoC script `Poc15-ProtocolMatrix.ps1`: tests service, program, and address filters for both protocols, both IP versions, and both directions.
+- The Windows Sandbox runner starts a script on the host with `-PeerScript`; `Send-PeerTraffic.ps1` uses this to send inbound traffic to the sandbox.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.

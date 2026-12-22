@@ -48,34 +48,6 @@ trap {
     exit 1
 }
 
-function Invoke-RequiredWfpLab {
-    <# Runs wfp-lab and stops the PoC when the command fails; returns the output text. #>
-    param([Parameter(Mandatory)][string[]]$Arguments)
-    $result = Invoke-WfpLab -Arguments $Arguments
-    if ($result.ExitCode -ne 0) { throw "wfp-lab $($Arguments -join ' ') failed with exit code $($result.ExitCode): $($result.Output)" }
-    $result.Output
-}
-
-function Open-Collector {
-    <# Starts `wfp-lab events` or `wfp-lab etw` and waits until it receives events. #>
-    param([Parameter(Mandatory)][string]$Scenario, [Parameter(Mandatory)][string[]]$Arguments)
-    $log = Join-Path $script:PocOut "collector-$Scenario.jsonl"
-    $process = Start-Process -FilePath 'C:\poc\wfp-lab.exe' -PassThru -WindowStyle Hidden `
-        -ArgumentList ($Arguments + @('--log', $log)) `
-        -RedirectStandardOutput (Join-Path $script:PocOut "collector-$Scenario.json") `
-        -RedirectStandardError (Join-Path $script:PocOut "collector-$Scenario.err.txt")
-    # Reading the handle now keeps the exit code available after the process ends.
-    $null = $process.Handle
-    $deadline = (Get-Date).AddSeconds(15)
-    while (-not ((Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -Pattern '\.ready"' -Quiet))) {
-        if ($process.HasExited -or (Get-Date) -gt $deadline) {
-            throw "collector $Scenario did not start: $(Get-Content -LiteralPath (Join-Path $script:PocOut "collector-$Scenario.err.txt") -Raw)"
-        }
-        Start-Sleep -Milliseconds 50
-    }
-    $process
-}
-
 function Get-BfeUsage {
     $process = Get-Process -Id $bfeProcessId
     [ordered]@{

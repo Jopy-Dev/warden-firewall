@@ -31,7 +31,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 
 use crate::engine::{check, free_entries, Engine, Failure};
-use crate::keys::guid_string;
+use crate::keys::{guid_string, layer_name};
 use crate::net_event::{copy_event, describe_event, kind_name, NetEvent, Source};
 use crate::stats::{Histogram, Usage};
 
@@ -193,6 +193,7 @@ fn filter_by_id(engine: &Engine, id: u64) -> Value {
         json!({
             "name": poc_win::from_wide((*filter).displayData.name),
             "filter_key": guid_string(&(*filter).filterKey),
+            "layer": layer_name(&(*filter).layerKey),
             "sublayer_key": guid_string(&(*filter).subLayerKey),
             "provider_key": optional_guid((*filter).providerKey),
         })
@@ -242,6 +243,7 @@ fn describe_sources(sources: &Tally) -> Vec<Value> {
                 "type": kind_name(source.kind),
                 "filter_id": source.filter_id,
                 "layer_id": source.layer_id,
+                "protocol": source.protocol,
                 "loopback": source.loopback,
                 "count": tally.count,
                 "filter": tally.filter,

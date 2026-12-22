@@ -8,9 +8,9 @@ use std::fmt::Write as _;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWP_ACTION_BLOCK,
-    FWP_ACTION_PERMIT, FWP_ACTION_TYPE,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_LISTEN_V4,
+    FWPM_LAYER_ALE_AUTH_LISTEN_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_ACTION_TYPE,
 };
 
 /// PoC provider and sublayer. Fixed keys so separate invocations find the same objects.
@@ -18,11 +18,13 @@ pub const PROVIDER_KEY: GUID = GUID::from_u128(0x8f3c_1a52_6b7e_4d21_9a4f_3e5d_2
 pub const SUBLAYER_KEY: GUID = GUID::from_u128(0x8f3c_1a52_6b7e_4d21_9a4f_3e5d_2c1b_0a02);
 
 /// The ALE authorization layers the PoCs use, by command-line name.
-const LAYERS: [(&str, GUID); 4] = [
+const LAYERS: [(&str, GUID); 6] = [
     ("connect4", FWPM_LAYER_ALE_AUTH_CONNECT_V4),
     ("connect6", FWPM_LAYER_ALE_AUTH_CONNECT_V6),
     ("accept4", FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4),
     ("accept6", FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6),
+    ("listen4", FWPM_LAYER_ALE_AUTH_LISTEN_V4),
+    ("listen6", FWPM_LAYER_ALE_AUTH_LISTEN_V6),
 ];
 
 /// 64-bit FNV-1a parameters (Fowler, Noll, Vo).

@@ -5,10 +5,11 @@
 //!
 //! ```text
 //! wfp-lab setup     [--persistent] [--sublayer-weight N]
-//! wfp-lab add       --name N --layer connect4|connect6|accept4|accept6 --action block|permit
-//!                   [--hard] [--persistent] [--weight N]
+//! wfp-lab add       --name N --layer connect4|connect6|accept4|accept6|listen4|listen6
+//!                   --action block|permit [--hard] [--persistent] [--weight N]
 //!                   [--service NAME] [--sid SID] [--app PATH]
-//!                   [--remote-ip A.B.C.D[/LEN][,...]] [--remote-port N] [--protocol tcp|udp|N]
+//!                   [--remote-ip ADDRESS[/LEN][,...]] [--remote-port N] [--local-port N]
+//!                   [--protocol tcp|udp|N]
 //! wfp-lab hold      --seconds N  <add options>    dynamic session: filters vanish when the process ends
 //! wfp-lab delete    --name N
 //! wfp-lab list
@@ -25,6 +26,7 @@
 //! Results are printed to standard output as JSON. Exit code 0 on success, 1 on a failed call,
 //! 2 on invalid arguments.
 
+mod address;
 mod args;
 mod engine;
 mod etw;

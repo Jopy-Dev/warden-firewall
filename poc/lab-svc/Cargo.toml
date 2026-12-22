@@ -4,7 +4,7 @@
 [package]
 name = "lab-svc"
 version = "0.1.0"
-description = "PoC: test service host (own or shared process) that probes a TCP target and logs every attempt"
+description = "PoC: test service host (own or shared process) that probes TCP and UDP targets, answers probes, and logs every attempt"
 edition.workspace = true
 publish.workspace = true
 license.workspace = true

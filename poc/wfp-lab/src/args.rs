@@ -4,13 +4,13 @@
 //! Command-line arguments: parsing, validation, and the options of each command.
 
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT,
 };
 
+use crate::address::parse_subnet;
 use crate::events::EventOptions;
 use crate::filter::FilterSpec;
 use crate::keys;
@@ -33,7 +33,6 @@ const FLAGS: &[&str] = &["--persistent", "--hard", "--udp", "--listen"];
 pub const DEFAULT_MEASURE_SECONDS: u64 = 5;
 const DEFAULT_QUEUE: usize = 4096;
 const DEFAULT_RATE: u32 = 1000;
-const IPV4_BITS: u32 = 32;
 const PROTOCOL_TCP: u8 = 6;
 const PROTOCOL_UDP: u8 = 17;
 const EXIT_INVALID_ARGUMENTS: i32 = 2;
@@ -86,27 +85,6 @@ impl Args {
     }
 }
 
-/// One `A.B.C.D[/LEN]` item as (address, mask) in host byte order.
-pub fn parse_address(item: &str) -> Result<(u32, u32), String> {
-    let (ip, len) = match item.split_once('/') {
-        Some((ip, len)) => (
-            ip,
-            len.parse::<u32>()
-                .map_err(|_| format!("invalid prefix in {item}"))?,
-        ),
-        None => (item, IPV4_BITS),
-    };
-    if len > IPV4_BITS {
-        return Err(format!("invalid prefix in {item}"));
-    }
-    let address: Ipv4Addr = ip
-        .parse()
-        .map_err(|_| format!("invalid IPv4 address {ip}"))?;
-    let mask = u32::MAX.checked_shl(IPV4_BITS - len).unwrap_or(0);
-    // u32::from gives the host-order value that FWP_V4_ADDR_AND_MASK expects.
-    Ok((u32::from(address) & mask, mask))
-}
-
 pub fn parse_protocol(text: Option<&str>) -> Result<Option<u8>, String> {
     match text {
         None => Ok(None),
@@ -129,7 +107,7 @@ pub fn filter_spec(args: &Args) -> Result<FilterSpec, String> {
     let remote = match args.get("--remote-ip") {
         Some(list) => list
             .split(',')
-            .map(parse_address)
+            .map(parse_subnet)
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
     };
@@ -145,6 +123,7 @@ pub fn filter_spec(args: &Args) -> Result<FilterSpec, String> {
         app: args.get("--app").map(str::to_owned),
         remote,
         remote_port: args.number::<u16>("--remote-port")?,
+        local_port: args.number::<u16>("--local-port")?,
         protocol: parse_protocol(args.get("--protocol"))?,
     })
 }

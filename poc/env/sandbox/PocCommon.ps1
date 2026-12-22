@@ -67,6 +67,34 @@ function Invoke-WfpLab {
     [pscustomobject]@{ ExitCode = $code; Output = $text }
 }
 
+function Invoke-RequiredWfpLab {
+    <# Runs wfp-lab and stops the PoC when the command fails; returns the output text. #>
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $result = Invoke-WfpLab -Arguments $Arguments
+    if ($result.ExitCode -ne 0) { throw "wfp-lab $($Arguments -join ' ') failed with exit code $($result.ExitCode): $($result.Output)" }
+    $result.Output
+}
+
+function Open-Collector {
+    <# Starts `wfp-lab events` or `wfp-lab etw` and waits until it receives events. #>
+    param([Parameter(Mandatory)][string]$Scenario, [Parameter(Mandatory)][string[]]$Arguments)
+    $log = Join-Path $script:PocOut "collector-$Scenario.jsonl"
+    $process = Start-Process -FilePath 'C:\poc\wfp-lab.exe' -PassThru -WindowStyle Hidden `
+        -ArgumentList ($Arguments + @('--log', $log)) `
+        -RedirectStandardOutput (Join-Path $script:PocOut "collector-$Scenario.json") `
+        -RedirectStandardError (Join-Path $script:PocOut "collector-$Scenario.err.txt")
+    # Reading the handle now keeps the exit code available after the process ends.
+    $null = $process.Handle
+    $deadline = (Get-Date).AddSeconds(15)
+    while (-not ((Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -Pattern '\.ready"' -Quiet))) {
+        if ($process.HasExited -or (Get-Date) -gt $deadline) {
+            throw "collector $Scenario did not start: $(Get-Content -LiteralPath (Join-Path $script:PocOut "collector-$Scenario.err.txt") -Raw)"
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    $process
+}
+
 function Test-PocTcp {
     param(
         [Parameter(Mandatory)][string]$Address,
@@ -112,11 +140,16 @@ function Install-LabService {
         [Parameter(Mandatory)][ValidateSet('own', 'shared')][string]$Mode,
         [string]$Target = '8.8.4.4:443',
         [int]$IntervalMs = 1000,
-        [switch]$NoServiceSid
+        [switch]$NoServiceSid,
+        # Targets such as 'tcp:127.0.0.1:5503' or 'udp-open:[::1]:5503', probed instead of -Target.
+        [string[]]$Probes = @(),
+        # Port on which the service answers TCP and UDP, IPv4 and IPv6; 0 for none.
+        [int]$ServePort = 0,
+        [string]$Executable = 'C:\poc\lab-svc.exe'
     )
     $type = 'own'
     if ($Mode -eq 'shared') { $type = 'share' }
-    $create = & sc.exe create $Name 'type=' $type 'binPath=' "C:\poc\lab-svc.exe $Mode" 'start=' 'demand' 2>&1
+    $create = & sc.exe create $Name 'type=' $type 'binPath=' "$Executable $Mode" 'start=' 'demand' 2>&1
     $createCode = $LASTEXITCODE
     $sidCode = $null
     if (-not $NoServiceSid) {
@@ -128,11 +161,17 @@ function Install-LabService {
     New-ItemProperty -Path $key -Name 'Target' -PropertyType String -Value $Target -Force | Out-Null
     New-ItemProperty -Path $key -Name 'IntervalMs' -PropertyType DWord -Value $IntervalMs -Force | Out-Null
     New-ItemProperty -Path $key -Name 'LogDir' -PropertyType String -Value $script:PocOut -Force | Out-Null
+    if ($Probes.Count -gt 0) {
+        New-ItemProperty -Path $key -Name 'Probes' -PropertyType String -Value ($Probes -join ' ') -Force | Out-Null
+    }
+    if ($ServePort -gt 0) {
+        New-ItemProperty -Path $key -Name 'ServePort' -PropertyType DWord -Value $ServePort -Force | Out-Null
+    }
     $outcome = 'error'
     if ($createCode -eq 0) { $outcome = 'ok' }
     Write-PocEvent -EventName 'service.install' -Outcome $outcome -Details @{
         name = $Name; mode = $Mode; target = $Target; sc_create_exit = $createCode; sc_create = (($create | Out-String).Trim())
-        sc_sidtype_exit = $sidCode
+        sc_sidtype_exit = $sidCode; probes = $Probes; serve_port = $ServePort; executable = $Executable
     }
 }
 
@@ -179,8 +218,9 @@ function ConvertFrom-PocTimestamp {
 
 function Get-PocPhaseSummary {
     <# Counts probe outcomes per phase and source. Probes in the first GraceMs of a phase are skipped,
-       because an attempt started before the phase boundary may complete after it. #>
-    param([int]$GraceMs = 1500)
+       because an attempt started before the phase boundary may complete after it. -ExtraFile names
+       further logs with probe events. #>
+    param([int]$GraceMs = 1500, [string[]]$ExtraFile = @())
     $phases = @()
     foreach ($line in Get-Content -LiteralPath (Join-Path $script:PocOut 'poc.jsonl')) {
         $e = $line | ConvertFrom-Json
@@ -188,6 +228,7 @@ function Get-PocPhaseSummary {
     }
     $probes = @()
     $files = @(Get-ChildItem -LiteralPath $script:PocOut -Filter 'lab-svc-*.jsonl') + @(Get-Item -LiteralPath (Join-Path $script:PocOut 'poc.jsonl'))
+    $files += @($ExtraFile | ForEach-Object { Get-Item -LiteralPath $_ })
     foreach ($file in $files) {
         foreach ($line in Get-Content -LiteralPath $file.FullName) {
             $e = $line | ConvertFrom-Json

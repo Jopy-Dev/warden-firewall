@@ -15,6 +15,10 @@
 //! opens two TCP listeners and a UDP socket. It logs the local port of each, so that a test knows
 //! which service really owns it (PoC-05).
 //!
+//! With `Probes`, a list such as `tcp:127.0.0.1:5503 udp-open:[::1]:5503`, the service probes these
+//! targets instead of `Target`, each on its own thread. With `ServePort` it answers TCP and UDP on
+//! that port, IPv4 and IPv6 (PoC-15).
+//!
 //! Started outside the Service Control Manager, it prints usage and exits with code 2.
 
 use std::ffi::c_void;
@@ -50,11 +54,15 @@ const PENDING_WAIT_HINT_MS: u32 = 3000;
 const STOP_WAIT_SLICE: Duration = Duration::from_hours(1);
 const EXIT_USAGE: i32 = 2;
 
+mod exchange;
 mod opener;
+mod server;
+mod target;
 #[cfg(test)]
 mod tests;
 
 use opener::Opener;
+use target::{parse_targets, Target};
 
 static SERVICE_TYPE: AtomicU32 = AtomicU32::new(SERVICE_WIN32_OWN_PROCESS);
 
@@ -122,6 +130,8 @@ struct ProbeConfig {
     interval: Duration,
     log_dir: String,
     keep_endpoints: bool,
+    probes: Result<Vec<Target>, String>,
+    serve_port: Option<u16>,
 }
 
 impl ProbeConfig {
@@ -136,6 +146,9 @@ impl ProbeConfig {
             log_dir: poc_win::registry_string(&key, "LogDir")
                 .unwrap_or_else(|| DEFAULT_LOG_DIR.into()),
             keep_endpoints: poc_win::registry_dword(&key, "Endpoints") == Some(1),
+            probes: parse_targets(&poc_win::registry_string(&key, "Probes").unwrap_or_default()),
+            serve_port: poc_win::registry_dword(&key, "ServePort")
+                .and_then(|port| u16::try_from(port).ok()),
         }
     }
 }
@@ -239,10 +252,38 @@ fn probe_until_stopped(
     0
 }
 
+/// The work of a service with a probe list or a server role.
+fn run_exchanges(state: &ServiceState, log: &Logger, config: &ProbeConfig) {
+    let (outcome, targets) = match &config.probes {
+        Ok(targets) => ("ok", targets.as_slice()),
+        Err(_) => ("error", &[][..]),
+    };
+    log.event(
+        "service.start",
+        outcome,
+        json!({
+            "service": state.name,
+            "probes": targets.len(),
+            "error": config.probes.as_ref().err(),
+            "serve_port": config.serve_port,
+        }),
+    );
+    if let Some(port) = config.serve_port {
+        server::serve(log, &state.name, server::ANY_HOST, port);
+    }
+    exchange::probe_all(state, log, targets, config.interval);
+    state.wait_until_stopped();
+    log.event("service.stop", "ok", json!({ "service": state.name }));
+}
+
 fn probe_loop(state: &ServiceState) {
     let config = ProbeConfig::read(&state.name);
     let log_path = PathBuf::from(&config.log_dir).join(format!("lab-svc-{}.jsonl", state.name));
     let log = Logger::open(Some(&log_path), "lab-svc");
+    if config.serve_port.is_some() || config.probes != Ok(Vec::new()) {
+        run_exchanges(state, &log, &config);
+        return;
+    }
     let target: Option<SocketAddr> = config.target_text.parse().ok();
     log.event(
         "service.start",
