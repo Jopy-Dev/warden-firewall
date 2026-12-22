@@ -4,7 +4,7 @@
 # Proof-of-concept tools for Windows Filtering Platform experiments. Not shipped.
 [workspace]
 resolver = "2"
-members = ["poc-win", "poc-log", "svc-inventory", "wfp-lab", "lab-svc"]
+members = ["poc-win", "poc-log", "svc-inventory", "wfp-lab", "lab-svc", "skeleton-rs"]
 
 [workspace.package]
 edition = "2021"

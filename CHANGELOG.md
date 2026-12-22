@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PoC script `Poc06-Events.ps1`: measures content, delay, and cost of these events.
 - `svc-inventory --endpoints`: lists TCP and UDP endpoints with the service each one belongs to and how sure that is.
 - `lab-svc` endpoint mode and PoC script `Poc05-Attribution.ps1`: measure how often the attribution is right.
+- `skeleton-rs` and `skeleton-cpp`: the smallest useful engine and window of a firewall in Rust and in C++, with the same Windows calls.
+- `Poc10-Footprint.ps1` and `Measure-DesktopFootprint.ps1`: measure memory, CPU time, and startup of both skeletons and check that they did the same work.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
@@ -28,3 +30,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `svc-inventory` no longer reports a service without a service SID as independent when another service uses the same executable.
 - `Get-SandboxProfile.ps1` now runs through the sandbox runner: it accepts the phase parameter, and its DNS time covers the lookup alone.
+- The Windows Sandbox runner waits for the shared folder before it starts a phase.

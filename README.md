@@ -13,6 +13,7 @@ The project is in its proof-of-concept phase. There is no firewall application y
 - **`svc-inventory`** lists every Win32 service, per-user service templates and instances included, with its hosting process, account, image path, service DLL, service SID and SID type, co-hosted services, services that share its executable, and the enforcement status the design expects. With `--endpoints` it lists the TCP and UDP endpoints instead, each with the service it belongs to and how sure that is: confirmed, inferred, unattributed, or owner gone. It reports local ports only, never addresses. Read-only; runs without elevation, but Windows then withholds the owner of some endpoints.
 - **`wfp-lab`** adds, lists, deletes, and recovers WFP filters under a dedicated test provider and sublayer. Filter conditions: service SID, application path, remote IPv4 address or prefix, remote port, and protocol; optional weight, hard permit, and persistent flags. `hold` keeps a filter in a dynamic session that Windows removes when the process ends. It also lists all sublayers with their weights and dumps the SIDs of a process token. Three commands measure monitoring: `events` receives WFP net events and filter change notifications, `etw` receives TCP/IP trace events, and `load` makes connections at a fixed rate.
 - **`lab-svc`** hosts the test services `WardenLabA`, `WardenLabB`, and `WardenLabC` in their own processes or one shared process. Each running service opens a TCP connection to a configured target every second and logs the result. In endpoint mode it keeps connections, listeners, and a UDP socket open, opens connections on different kinds of threads, and logs their local ports, so that a test knows the true owner.
+- **`skeleton-rs`** and **`skeleton-cpp`** are the smallest useful engine and window of a firewall, written in Rust and in C++ with the same Windows calls, to measure what the language costs. The engine receives WFP net events, keeps the newest 10,000 in memory, and holds the service list. The window shows a tray icon, tabs, and a virtual list with made-up content. Neither changes firewall state.
 - **`poc-win`** holds the shared Win32 helpers: UTF-16 strings, registry reads, SID strings and account names, service SIDs, and UTC timestamps.
 - **`poc-log`** writes structured JSON Lines logs with UTC timestamps, run IDs, and named Win32, Winsock, and WFP error codes, and replaces the user profile path with `%USERPROFILE%`.
 - **`Invoke-SandboxPoc.ps1`** runs a PoC script as SYSTEM in a fresh headless Windows Sandbox, supports restarts between phases, and copies all logs, the console output of each phase, and a `summary.json` verdict back to the host. Included PoC scripts:
@@ -23,11 +24,14 @@ The project is in its proof-of-concept phase. There is no firewall application y
   - `Poc06-Events.ps1`: what WFP net events and TCP/IP trace events report about blocked and allowed connections, how late they arrive, and how much CPU time and memory they cost at up to 10,000 connections per second.
   - `Poc07-Precedence.ps1`: filter weights, condition combination, and interaction with Windows Defender Firewall rules.
   - `Poc08-Lifetime.ps1`: dynamic-session filters after process termination; persistent and static filters across a restart.
+  - `Poc10-Footprint.ps1`: memory, CPU time, and startup of the two skeleton engines under the same 1,000 blocked connections per second.
+- **`Measure-DesktopFootprint.ps1`** measures the two skeleton windows on a desktop, without elevation. Windows Sandbox runs the PoC scripts without a desktop, where windows are never drawn.
 
 ## Tech Stack
 
 - Rust 2021 edition, Cargo workspace in `poc/`
 - `windows-sys` 0.101.0 for the Win32 and WFP APIs; `serde` and `serde_json` for logs and reports
+- C++20 with Visual C++ for `skeleton-cpp` only
 - C runtime linked statically, so the binaries need no Visual C++ Redistributable
 - PowerShell for the sandbox runner and the PoC scripts (Windows PowerShell 5.1 inside the sandbox)
 
@@ -67,9 +71,20 @@ Build from the `poc` folder: Cargo reads the static C runtime setting in `poc/.c
 
 `Poc08-Lifetime.ps1` needs `-Phases 2`. `Poc04-ServiceSidOptIn.ps1` needs `-Phases 3` and `.\poc\target\release\svc-inventory.exe` added to `-CopyPath`; it changes the configuration of Windows services, so run it only in the sandbox. `Poc05-Attribution.ps1` needs `svc-inventory.exe` as well. The run folder under `poc\out\` holds every log and `out\summary.json` with the verdict. `wfp-lab recover` deletes every object of the test provider. `wfp-lab events --keywords` changes a system-wide WFP setting that outlives the process if it is killed, and `wfp-lab load` must only target a blocked or a loopback address; `Poc06-Events.ps1` uses both inside the sandbox. Each script documents its parameters: `Get-Help .\poc\env\Invoke-SandboxPoc.ps1 -Full`.
 
+### Compare the Rust and C++ skeletons
+
+From the repository root, after the build. The measurement shows small windows for about a minute; they do not take the focus:
+
+```powershell
+.\poc\skeleton-cpp\Build.ps1
+.\poc\env\Measure-DesktopFootprint.ps1
+```
+
+The engines need SYSTEM rights and run in the sandbox. The help block of `Poc10-Footprint.ps1` has the full command.
+
 ## Running Tests
 
-The 42 unit tests cover the parts that need no elevation or WFP access: filter keys, address and protocol parsing, service classification and attribution, connections from different threads, event decoding, latency statistics, error names, and the service stop signal. The PoC scripts above test the filtering itself.
+The 47 unit tests cover the parts that need no elevation or WFP access: filter keys, address and protocol parsing, service classification and attribution, connections from different threads, event decoding, the event history and its queue, latency statistics, error names, and the service stop signal. The PoC scripts above test the filtering itself.
 
 ```powershell
 cd poc
@@ -90,7 +105,7 @@ cargo deny check
 - The PowerShell scripts are checked with PSScriptAnalyzer, including syntax compatibility with Windows PowerShell 5.1. From the repository root:
 
 ```powershell
-Get-ChildItem poc/env -Recurse -Include *.ps1, *.psd1 |
+Get-ChildItem poc/env, poc/skeleton-cpp -Recurse -Include *.ps1, *.psd1 |
     ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Settings poc/env/PSScriptAnalyzerSettings.psd1 }
 ```
 
@@ -100,9 +115,11 @@ Get-ChildItem poc/env -Recurse -Include *.ps1, *.psd1 |
 poc/svc-inventory/   Service inventory tool
 poc/wfp-lab/         WFP filter lab tool
 poc/lab-svc/         Test service host
+poc/skeleton-rs/     Smallest engine and window in Rust
+poc/skeleton-cpp/    The same in C++, with its build script
 poc/poc-log/         Structured logging library
 poc/poc-win/         Shared Win32 helper library
-poc/env/             Windows Sandbox runner and environment check
+poc/env/             Windows Sandbox runner, desktop measurement, and environment check
 poc/env/sandbox/     PoC scripts that run inside the sandbox
 ```
 

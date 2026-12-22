@@ -15,7 +15,6 @@ use crate::filter::FilterSpec;
 use crate::keys::{
     action_name, filter_key, guid_eq, guid_string, layer_from_name, layer_name, PROVIDER_KEY,
 };
-use crate::net_event::app_path;
 use crate::stats::Histogram;
 
 fn spec(persistent: bool, hard: bool) -> FilterSpec {
@@ -120,16 +119,6 @@ fn histogram_reports_bucket_bounds_and_the_exact_maximum() {
     assert_eq!(histogram.percentile_us(99), Some(9_900));
     histogram.record(u64::MAX);
     assert_eq!(histogram.to_json()["max"], u64::MAX);
-}
-
-#[test]
-fn app_path_stops_at_the_terminator() {
-    let bytes: Vec<u8> = "\\device\\a.exe\0junk"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    assert_eq!(app_path(&bytes), "\\device\\a.exe");
-    assert_eq!(app_path(&[]), "");
 }
 
 #[test]

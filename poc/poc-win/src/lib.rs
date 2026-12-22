@@ -44,6 +44,18 @@ pub unsafe fn from_wide(ptr: *const u16) -> String {
     }
 }
 
+/// Text of NUL-terminated UTF-16 bytes, such as the application IDs of WFP. Reading stops at the
+/// terminator or at the end of `bytes`.
+#[must_use]
+pub fn decode_wide(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
 /// The calling thread's last Win32 error code.
 #[must_use]
 pub fn last_error() -> u32 {

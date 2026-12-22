@@ -1,0 +1,32 @@
+# Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "skeleton-rs"
+version = "0.1.0"
+description = "PoC: smallest useful engine and window of a firewall, to measure what the language and the native controls cost"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+poc-win = { path = "../poc-win" }
+windows-sys = { version = "=0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Rpc",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

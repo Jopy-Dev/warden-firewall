@@ -114,16 +114,6 @@ pub fn kind_name(kind: FWPM_NET_EVENT_TYPE) -> String {
     }
 }
 
-/// Application IDs are NUL-terminated UTF-16 device paths.
-pub fn app_path(app_id: &[u8]) -> String {
-    let units: Vec<u16> = app_id
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .take_while(|unit| *unit != 0)
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
 pub fn describe_event(event: &NetEvent) -> Value {
     json!({
         "flags": format!("{:#x}", event.flags),
@@ -131,7 +121,7 @@ pub fn describe_event(event: &NetEvent) -> Value {
         "endpoints": event.endpoints.map(|(local, local_port, remote, remote_port)| {
             format!("{local}:{local_port} -> {remote}:{remote_port}")
         }),
-        "app": app_path(&event.app_id),
+        "app": poc_win::decode_wide(&event.app_id),
         "user": event.user,
         "age_us": event.age_us,
     })

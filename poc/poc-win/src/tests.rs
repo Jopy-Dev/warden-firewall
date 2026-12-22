@@ -1,7 +1,7 @@
 // Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{byte_len, from_wide, service_sid, utc_timestamp, wide};
+use super::{byte_len, decode_wide, from_wide, service_sid, utc_timestamp, wide};
 
 #[test]
 fn wide_round_trip() {
@@ -33,4 +33,14 @@ fn service_sid_of_known_service() {
     // Service SIDs are derived from the name, so this holds on every Windows installation.
     let sid = service_sid("BFE").expect("BFE has a service SID");
     assert!(sid.starts_with("S-1-5-80-"));
+}
+
+#[test]
+fn decoding_stops_at_the_terminator() {
+    let bytes: Vec<u8> = "\\device\\a.exe\0junk"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(decode_wide(&bytes), "\\device\\a.exe");
+    assert_eq!(decode_wide(&[]), "");
 }

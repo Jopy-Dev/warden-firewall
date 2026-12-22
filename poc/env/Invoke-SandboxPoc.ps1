@@ -12,8 +12,8 @@ Runs on the host without elevation. Steps:
    scripts write their results to C:\poc\out, and the console output of each phase goes to
    C:\poc\out\console-phase<N>.txt.
 5. With -Phases greater than 1: when a phase leaves C:\poc\out\restart-requested.txt, restarts the
-   sandbox from inside (state survives such restarts since Windows 11 22H2), waits for it, and runs the
-   next phase with -Phase N.
+   sandbox from inside (state survives such restarts since Windows 11 22H2), waits for it and for the
+   mapped folder, and runs the next phase with -Phase N.
 6. Stops the sandbox, which deletes all its state, and writes run.json with the run metadata.
 
 Facts this relies on: wsb start, exec (--run-as System), list, stop (Microsoft Learn, Windows Sandbox
@@ -104,14 +104,35 @@ function Invoke-GuestCommand {
     $null
 }
 
+function Wait-GuestFolder {
+    <# Waits until the mapped folder exists in the guest. After a restart, wsb exec works before the folder
+       is mounted, and a phase started then ends with exit code 1 before its first line. Returns the
+       number of checks that were needed, or $null after the timeout. #>
+    param([string]$Id, [int]$TimeoutSeconds)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $check = 'cmd.exe /c if exist C:\poc\run.ps1 (exit 0) else (exit 3)'
+    $count = 0
+    do {
+        $count++
+        if ((Invoke-GuestCommand -Id $Id -Command $check -TimeoutSeconds $TimeoutSeconds) -eq 0) { return $count }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    $null
+}
+
 $guestExitCode = $null
 $phaseExitCodes = @()
+$folderChecks = @()
 $script:execOutput = ''
 $restartFile = Join-Path $runFolder 'out\restart-requested.txt'
 try {
     for ($phase = 1; $phase -le $Phases; $phase++) {
         $command = "cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\poc\run.ps1 -Phase $phase"
         $command += " > C:\poc\out\console-phase$phase.txt 2>&1"
+        $guestExitCode = $null
+        $checks = Wait-GuestFolder -Id $sandboxId -TimeoutSeconds $ReadyTimeoutSeconds
+        $folderChecks += $checks
+        if ($null -eq $checks) { break }
         $guestExitCode = Invoke-GuestCommand -Id $sandboxId -Command $command -TimeoutSeconds $ReadyTimeoutSeconds
         $phaseExitCodes += $guestExitCode
         if ($null -eq $guestExitCode -or $phase -eq $Phases -or -not (Test-Path -LiteralPath $restartFile)) {
@@ -133,6 +154,7 @@ $run = [pscustomobject]@{
     sandbox_id      = $sandboxId
     guest_exit_code = $guestExitCode
     phase_exit_codes = $phaseExitCodes
+    folder_checks   = $folderChecks
     wsb_output      = $execOutput
     wsb_version     = (wsb --version | Out-String).Trim()
     host_build      = (Get-CimInstance -ClassName Win32_OperatingSystem).BuildNumber

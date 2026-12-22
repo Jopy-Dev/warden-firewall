@@ -101,6 +101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "skeleton-rs"
+version = "0.1.0"
+dependencies = [
+ "poc-win",
+ "windows-sys",
+]
+
+[[package]]
 name = "svc-inventory"
 version = "0.1.0"
 dependencies = [
