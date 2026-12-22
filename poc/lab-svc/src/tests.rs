@@ -1,13 +1,36 @@
 // Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::ServiceState;
+use super::{Opener, ServiceState};
 
 const SHORT_WAIT: Duration = Duration::from_millis(20);
 const LONG_WAIT: Duration = Duration::from_secs(10);
+
+#[test]
+fn every_opener_connects() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("loopback listener");
+    let target = listener.local_addr().expect("bound address");
+    for opener in Opener::ALL {
+        let stream = opener
+            .connect(target, LONG_WAIT)
+            .expect("loopback connection");
+        assert_eq!(stream.peer_addr().expect("connected"), target);
+    }
+}
+
+#[test]
+fn openers_report_a_refused_connection() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("loopback listener");
+    let target = listener.local_addr().expect("bound address");
+    drop(listener);
+    for opener in Opener::ALL {
+        assert!(opener.connect(target, SHORT_WAIT).is_err());
+    }
+}
 
 #[test]
 fn wait_times_out_without_stop() {

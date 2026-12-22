@@ -9,7 +9,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT,
 };
 
-use super::{load_options, parse_address, parse_protocol, Args};
+use crate::args::{load_options, parse_address, parse_protocol, Args};
 use crate::etw::describe_payload;
 use crate::filter::FilterSpec;
 use crate::keys::{

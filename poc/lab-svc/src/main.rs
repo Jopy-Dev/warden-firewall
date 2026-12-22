@@ -10,10 +10,15 @@
 //! `8.8.4.4:443`) every `IntervalMs` (default 1000) and logs each attempt to
 //! `<LogDir>\lab-svc-<name>.jsonl` (`LogDir` default `C:\poc\out`).
 //!
+//! With `Endpoints` = 1 the service keeps its connections open, opens them in turn on its own
+//! thread, a thread pool thread, and a helper thread shared by all services of the process, and also
+//! opens two TCP listeners and a UDP socket. It logs the local port of each, so that a test knows
+//! which service really owns it (PoC-05).
+//!
 //! Started outside the Service Control Manager, it prints usage and exits with code 2.
 
 use std::ffi::c_void;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -45,8 +50,11 @@ const PENDING_WAIT_HINT_MS: u32 = 3000;
 const STOP_WAIT_SLICE: Duration = Duration::from_hours(1);
 const EXIT_USAGE: i32 = 2;
 
+mod opener;
 #[cfg(test)]
 mod tests;
+
+use opener::Opener;
 
 static SERVICE_TYPE: AtomicU32 = AtomicU32::new(SERVICE_WIN32_OWN_PROCESS);
 
@@ -113,6 +121,7 @@ struct ProbeConfig {
     target_text: String,
     interval: Duration,
     log_dir: String,
+    keep_endpoints: bool,
 }
 
 impl ProbeConfig {
@@ -126,23 +135,60 @@ impl ProbeConfig {
             interval: Duration::from_millis(u64::from(interval_ms.max(MIN_INTERVAL_MS))),
             log_dir: poc_win::registry_string(&key, "LogDir")
                 .unwrap_or_else(|| DEFAULT_LOG_DIR.into()),
+            keep_endpoints: poc_win::registry_dword(&key, "Endpoints") == Some(1),
         }
     }
 }
 
-/// One connection attempt, logged as a `probe` event.
-fn probe_once(log: &Logger, service: &str, attempt: u64, target: &SocketAddr, target_text: &str) {
+/// The sockets a service keeps open next to its connections.
+type KeptSockets = (TcpListener, TcpListener, UdpSocket);
+
+/// Opens the sockets on loopback and logs the local port of each.
+fn open_sockets(log: &Logger, service: &str) -> std::io::Result<KeptSockets> {
+    let tcp4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let tcp6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0))?;
+    let udp4 = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let ports = [
+        ("tcp4", tcp4.local_addr()?.port()),
+        ("tcp6", tcp6.local_addr()?.port()),
+        ("udp4", udp4.local_addr()?.port()),
+    ];
+    for (protocol, port) in ports {
+        log.event(
+            "endpoint",
+            "open",
+            json!({ "service": service, "protocol": protocol, "local_port": port, "opener": Opener::Worker.name() }),
+        );
+    }
+    Ok((tcp4, tcp6, udp4))
+}
+
+/// One connection attempt, logged as a `probe` event. Returns the open connection.
+fn probe_once(
+    log: &Logger,
+    service: &str,
+    attempt: u64,
+    (target, target_text): (SocketAddr, &str),
+    opener: Opener,
+) -> Option<TcpStream> {
     let started = Instant::now();
-    let result = TcpStream::connect_timeout(target, CONNECT_TIMEOUT);
+    let result = opener.connect(target, CONNECT_TIMEOUT);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match result {
         Ok(stream) => {
-            drop(stream);
             log.event(
                 "probe",
                 "connected",
-                json!({ "service": service, "attempt": attempt, "target": target_text, "elapsed_ms": elapsed_ms }),
+                json!({
+                    "service": service,
+                    "attempt": attempt,
+                    "target": target_text,
+                    "elapsed_ms": elapsed_ms,
+                    "local_port": stream.local_addr().ok().map(|address| address.port()),
+                    "opener": opener.name(),
+                }),
             );
+            Some(stream)
         }
         Err(error) => {
             let code = error.raw_os_error().and_then(|c| u32::try_from(c).ok());
@@ -158,8 +204,39 @@ fn probe_once(log: &Logger, service: &str, attempt: u64, target: &SocketAddr, ta
                     "kind": format!("{:?}", error.kind()),
                 }),
             );
+            None
         }
     }
+}
+
+/// Probes until the service stops; returns the number of attempts.
+fn probe_until_stopped(
+    state: &ServiceState,
+    log: &Logger,
+    config: &ProbeConfig,
+    target: SocketAddr,
+) -> u64 {
+    let openers = if config.keep_endpoints {
+        &Opener::ALL[..]
+    } else {
+        &[Opener::Worker]
+    };
+    let mut kept = Vec::new();
+    for (attempt, opener) in (1..).zip(openers.iter().cycle()) {
+        let target = (target, config.target_text.as_str());
+        let connection = probe_once(log, &state.name, attempt, target, *opener);
+        if config.keep_endpoints {
+            // One open connection per opener: the oldest closes when its successor is open.
+            kept.extend(connection);
+            if kept.len() > openers.len() {
+                kept.remove(0);
+            }
+        }
+        if state.wait_stop(config.interval) {
+            return attempt;
+        }
+    }
+    0
 }
 
 fn probe_loop(state: &ServiceState) {
@@ -181,18 +258,21 @@ fn probe_loop(state: &ServiceState) {
         state.wait_until_stopped();
         return;
     };
-    let mut attempt: u64 = 0;
-    loop {
-        attempt += 1;
-        probe_once(&log, &state.name, attempt, &target, &config.target_text);
-        if state.wait_stop(config.interval) {
-            break;
-        }
+    let sockets = config
+        .keep_endpoints
+        .then(|| open_sockets(&log, &state.name));
+    if let Some(Err(error)) = &sockets {
+        log.event(
+            "endpoint",
+            "error",
+            json!({ "service": state.name, "error": error.to_string() }),
+        );
     }
+    let attempts = probe_until_stopped(state, &log, &config, target);
     log.event(
         "service.stop",
         "ok",
-        json!({ "service": state.name, "attempts": attempt }),
+        json!({ "service": state.name, "attempts": attempts }),
     );
 }
 

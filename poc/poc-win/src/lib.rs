@@ -7,7 +7,9 @@
 use std::ptr::{null, null_mut};
 
 use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, HLOCAL, SYSTEMTIME};
+use windows_sys::Win32::Foundation::{
+    GetLastError, LocalFree, ERROR_SUCCESS, FILETIME, HLOCAL, SYSTEMTIME,
+};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{LookupAccountNameW, LookupAccountSidW, PSID, SID_NAME_USE};
 use windows_sys::Win32::System::Registry::{
@@ -53,6 +55,12 @@ pub fn last_error() -> u32 {
 #[must_use]
 pub fn byte_len<T>(buffer: &[T]) -> u32 {
     u32::try_from(std::mem::size_of_val(buffer)).unwrap_or(u32::MAX)
+}
+
+/// A `FILETIME` as one number: 100 ns ticks since 1601-01-01 UTC.
+#[must_use]
+pub fn filetime_ticks(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
 /// Current UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ`, from the Windows system clock.

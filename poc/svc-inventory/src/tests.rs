@@ -5,9 +5,10 @@ use windows_sys::Win32::System::Services::{
     SERVICE_RUNNING, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS,
 };
 
-use super::{
-    executable, expected_enforcement, group_by_process, kind_name, others, summarize, ServiceRecord,
-};
+use super::{expected_enforcement, summarize, ServiceRecord};
+use crate::endpoints::{attribute, Confidence};
+use crate::groups::{executable, group_by_process, others};
+use crate::names::kind_name;
 use crate::scm::{EnumeratedService, SERVICE_USERSERVICE_INSTANCE, SERVICE_USER_SERVICE};
 
 const SVCHOST: &str = r"C:\Windows\system32\svchost.exe -k netsvcs -p";
@@ -129,6 +130,36 @@ fn executable_ignores_quotes_arguments_and_case() {
         quoted
     );
     assert!(!executable(r"%SystemRoot%\System32\lsass.exe").contains('%'));
+}
+
+#[test]
+fn a_service_alone_in_its_process_is_confirmed_whatever_the_module() {
+    let hosted = [String::from("Dnscache")];
+    let expected = (Confidence::Confirmed, Some(String::from("Dnscache")));
+    assert_eq!(attribute(&hosted, "svchost.exe"), expected);
+    assert_eq!(attribute(&hosted, ""), expected);
+}
+
+#[test]
+fn a_shared_process_needs_a_module_that_names_a_hosted_service() {
+    let hosted = [String::from("RpcSs"), String::from("RpcEptMapper")];
+    assert_eq!(
+        attribute(&hosted, "rpcss"),
+        (Confidence::Inferred, Some(String::from("RpcSs")))
+    );
+    assert_eq!(
+        attribute(&hosted, "svchost.exe"),
+        (Confidence::Unattributed, None)
+    );
+    assert_eq!(
+        attribute(&hosted, "Dnscache"),
+        (Confidence::Unattributed, None)
+    );
+}
+
+#[test]
+fn a_process_without_services_is_not_a_service() {
+    assert_eq!(attribute(&[], "app.exe"), (Confidence::NotAService, None));
 }
 
 #[test]

@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PoC script `Poc04-ServiceSidOptIn.ps1`: tests giving a service SID to services that have none, across two restarts and a revert.
 - `wfp-lab` commands `events`, `etw`, and `load`: receive WFP net events, filter changes, and TCP/IP trace events, and generate a fixed connection load.
 - PoC script `Poc06-Events.ps1`: measures content, delay, and cost of these events.
+- `svc-inventory --endpoints`: lists TCP and UDP endpoints with the service each one belongs to and how sure that is.
+- `lab-svc` endpoint mode and PoC script `Poc05-Attribution.ps1`: measure how often the attribution is right.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.

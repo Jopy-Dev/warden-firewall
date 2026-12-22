@@ -6,23 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use windows_sys::Win32::System::Services::{
-    SERVICE_AUTO_START, SERVICE_BOOT_START, SERVICE_CONTINUE_PENDING, SERVICE_DEMAND_START,
-    SERVICE_DISABLED, SERVICE_PAUSED, SERVICE_PAUSE_PENDING, SERVICE_RUNNING,
-    SERVICE_SID_TYPE_NONE, SERVICE_SID_TYPE_UNRESTRICTED, SERVICE_START_PENDING, SERVICE_STOPPED,
-    SERVICE_STOP_PENDING, SERVICE_SYSTEM_START, SERVICE_WIN32_OWN_PROCESS,
-    SERVICE_WIN32_SHARE_PROCESS,
-};
+use windows_sys::Win32::System::Services::SERVICE_RUNNING;
 
-use crate::scm::{
-    EnumeratedService, ServiceDetails, SERVICE_SID_TYPE_RESTRICTED, SERVICE_USERSERVICE_INSTANCE,
-    SERVICE_USER_SERVICE,
-};
-
-/// Names of the running services hosted by each process ID.
-pub type ProcessMap = BTreeMap<u32, Vec<String>>;
-/// Names of the registered services by [`executable`].
-pub type ImageMap = BTreeMap<String, Vec<String>>;
+use crate::groups::{executable, others, ImageMap, ProcessMap};
+use crate::names::{kind_name, sid_type_name, start_name, state_name};
+use crate::scm::{EnumeratedService, ServiceDetails};
 
 #[derive(Serialize)]
 pub struct ServiceRecord {
@@ -83,54 +71,6 @@ impl Report {
     }
 }
 
-fn kind_name(service_type: u32) -> &'static str {
-    if service_type & SERVICE_USERSERVICE_INSTANCE != 0 {
-        "per-user instance"
-    } else if service_type & SERVICE_USER_SERVICE != 0 {
-        "per-user template"
-    } else if service_type & SERVICE_WIN32_OWN_PROCESS != 0 {
-        "own process"
-    } else if service_type & SERVICE_WIN32_SHARE_PROCESS != 0 {
-        "share process"
-    } else {
-        "other"
-    }
-}
-
-fn state_name(state: u32) -> &'static str {
-    match state {
-        SERVICE_STOPPED => "stopped",
-        SERVICE_START_PENDING => "start pending",
-        SERVICE_STOP_PENDING => "stop pending",
-        SERVICE_RUNNING => "running",
-        SERVICE_CONTINUE_PENDING => "continue pending",
-        SERVICE_PAUSE_PENDING => "pause pending",
-        SERVICE_PAUSED => "paused",
-        _ => "unknown",
-    }
-}
-
-fn start_name(start_type: u32) -> &'static str {
-    match start_type {
-        SERVICE_BOOT_START => "boot",
-        SERVICE_SYSTEM_START => "system",
-        SERVICE_AUTO_START => "auto",
-        SERVICE_DEMAND_START => "demand",
-        SERVICE_DISABLED => "disabled",
-        _ => "unknown",
-    }
-}
-
-fn sid_type_name(value: Option<u32>) -> &'static str {
-    match value {
-        Some(SERVICE_SID_TYPE_NONE) => "none",
-        Some(SERVICE_SID_TYPE_UNRESTRICTED) => "unrestricted",
-        Some(SERVICE_SID_TYPE_RESTRICTED) => "restricted",
-        Some(_) => "other",
-        None => "query failed",
-    }
-}
-
 fn lacks_service_sid(record: &ServiceRecord) -> bool {
     matches!(record.sid_type, "none" | "query failed") || record.service_sid.is_none()
 }
@@ -161,59 +101,6 @@ fn expected_enforcement(record: &ServiceRecord) -> &'static str {
         }
         (false, _) => "independent when running",
     }
-}
-
-/// Groups running services by hosting process.
-#[must_use]
-pub fn group_by_process(services: &[EnumeratedService]) -> ProcessMap {
-    let mut map = ProcessMap::new();
-    for service in services
-        .iter()
-        .filter(|s| s.state == SERVICE_RUNNING && s.process_id != 0)
-    {
-        map.entry(service.process_id)
-            .or_default()
-            .push(service.name.clone());
-    }
-    map
-}
-
-/// Lower-case path of the executable in a service command line: without quotes and arguments, with
-/// `%SystemRoot%` expanded, so that different spellings of one path compare equal.
-fn executable(image_path: &str) -> String {
-    const EXTENSION: &str = ".exe";
-    let lower = image_path.trim_start_matches('"').to_ascii_lowercase();
-    let end = lower
-        .find(EXTENSION)
-        .map_or(lower.len(), |start| start + EXTENSION.len());
-    let system_root = std::env::var("SystemRoot")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    lower[..end].replace("%systemroot%", &system_root)
-}
-
-/// Groups all services, running or not, by executable.
-#[must_use]
-pub fn group_by_image(services: &[(EnumeratedService, ServiceDetails)]) -> ImageMap {
-    let mut map = ImageMap::new();
-    for (service, details) in services {
-        if let Some(config) = &details.config {
-            map.entry(executable(&config.binary_path))
-                .or_default()
-                .push(service.name.clone());
-        }
-    }
-    map
-}
-
-/// The members of a group other than `name`.
-fn others(group: Option<&Vec<String>>, name: &str) -> Vec<String> {
-    group
-        .into_iter()
-        .flatten()
-        .filter(|member| *member != name)
-        .cloned()
-        .collect()
 }
 
 /// Combines the SCM entry, its details, and registry data into one record.

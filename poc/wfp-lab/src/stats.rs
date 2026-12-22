@@ -5,7 +5,7 @@
 
 use std::mem::zeroed;
 
-use poc_win::last_error;
+use poc_win::{filetime_ticks, last_error};
 use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::ProcessStatus::{
@@ -28,16 +28,12 @@ const EMPTY_TIME: FILETIME = FILETIME {
     dwHighDateTime: 0,
 };
 
-pub fn ticks(time: FILETIME) -> u64 {
-    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
-}
-
 /// Microseconds from an event's `FILETIME` ticks until now; 0 when the event clock is ahead.
 pub fn age_us(event_ticks: u64) -> u64 {
     let mut now = EMPTY_TIME;
     // SAFETY: valid out-pointer.
     unsafe { GetSystemTimePreciseAsFileTime(&raw mut now) };
-    ticks(now).saturating_sub(event_ticks) / TICKS_PER_US
+    filetime_ticks(now).saturating_sub(event_ticks) / TICKS_PER_US
 }
 
 /// CPU time and memory of this process.
@@ -87,7 +83,7 @@ impl Usage {
             });
         }
         Ok(Usage {
-            cpu_ms: (ticks(kernel) + ticks(user)) / TICKS_PER_MS,
+            cpu_ms: (filetime_ticks(kernel) + filetime_ticks(user)) / TICKS_PER_MS,
             private_bytes: memory.PrivateUsage,
             peak_private_bytes: memory.PeakPagefileUsage,
         })
@@ -110,7 +106,8 @@ pub fn system_busy_ms() -> u64 {
     // SAFETY: all out-pointers are locals. On failure they stay 0 and the result is 0.
     unsafe { GetSystemTimes(&raw mut idle, &raw mut kernel, &raw mut user) };
     // Kernel time includes idle time.
-    (ticks(kernel) + ticks(user)).saturating_sub(ticks(idle)) / TICKS_PER_MS
+    (filetime_ticks(kernel) + filetime_ticks(user)).saturating_sub(filetime_ticks(idle))
+        / TICKS_PER_MS
 }
 
 /// Latency counts in fixed-size buckets, so that a long run does not grow the process.

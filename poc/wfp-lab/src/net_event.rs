@@ -5,13 +5,14 @@
 
 use std::net::Ipv4Addr;
 
+use poc_win::filetime_ticks;
 use serde_json::{json, Value};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_NET_EVENT5, FWPM_NET_EVENT_HEADER3, FWPM_NET_EVENT_TYPE,
     FWPM_NET_EVENT_TYPE_CLASSIFY_ALLOW, FWPM_NET_EVENT_TYPE_CLASSIFY_DROP, FWP_IP_VERSION_V4,
 };
 
-use crate::stats::{age_us, ticks};
+use crate::stats::age_us;
 
 /// The classification part of a net event.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,7 +102,7 @@ pub fn copy_event(event: &FWPM_NET_EVENT5) -> NetEvent {
         endpoints: endpoints(header),
         app_id,
         user,
-        age_us: age_us(ticks(header.timeStamp)),
+        age_us: age_us(filetime_ticks(header.timeStamp)),
     }
 }
 

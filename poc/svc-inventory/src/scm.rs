@@ -70,7 +70,7 @@ impl Drop for ScHandle {
 }
 
 /// An 8-byte aligned buffer of at least `bytes` bytes, as the SCM structures require.
-fn aligned_buffer(bytes: u32) -> Vec<u64> {
+pub fn aligned_buffer(bytes: u32) -> Vec<u64> {
     vec![0u64; (bytes as usize).div_ceil(8).max(1)]
 }
 
