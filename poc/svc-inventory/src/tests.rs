@@ -5,7 +5,9 @@ use windows_sys::Win32::System::Services::{
     SERVICE_RUNNING, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS,
 };
 
-use super::{expected_enforcement, group_by_process, kind_name, summarize, ServiceRecord};
+use super::{
+    executable, expected_enforcement, group_by_process, kind_name, others, summarize, ServiceRecord,
+};
 use crate::scm::{EnumeratedService, SERVICE_USERSERVICE_INSTANCE, SERVICE_USER_SERVICE};
 
 const SVCHOST: &str = r"C:\Windows\system32\svchost.exe -k netsvcs -p";
@@ -30,6 +32,7 @@ fn record(name: &str) -> ServiceRecord {
         sid_type: "unrestricted",
         service_sid: Some(String::from("S-1-5-80-1")),
         co_hosted: Vec::new(),
+        image_shared_with: Vec::new(),
         expected_enforcement: "",
         query_error: None,
     }
@@ -102,6 +105,37 @@ fn service_without_sid_in_own_executable_falls_back_to_image_path() {
         expected_enforcement(&own),
         "independent by image path (no service SID)"
     );
+}
+
+#[test]
+fn service_without_sid_sharing_its_executable_is_not_enforceable() {
+    let mut lsass = record("SamSs");
+    lsass.sid_type = "none";
+    lsass.in_svchost = false;
+    lsass.image_path = String::from(r"C:\Windows\system32\lsass.exe");
+    lsass.image_shared_with = vec![String::from("KeyIso")];
+    assert_eq!(
+        expected_enforcement(&lsass),
+        "not enforceable: shares its executable with another service"
+    );
+}
+
+#[test]
+fn executable_ignores_quotes_arguments_and_case() {
+    let quoted = executable(r#""C:\Program Files\Vendor\Update.exe" /svc"#);
+    assert_eq!(quoted, r"c:\program files\vendor\update.exe");
+    assert_eq!(
+        executable(r"C:\Program Files\Vendor\update.exe /medsvc"),
+        quoted
+    );
+    assert!(!executable(r"%SystemRoot%\System32\lsass.exe").contains('%'));
+}
+
+#[test]
+fn others_excludes_the_service_itself() {
+    let group = vec![String::from("A"), String::from("B")];
+    assert_eq!(others(Some(&group), "A"), ["B"]);
+    assert!(others(None, "A").is_empty());
 }
 
 #[test]

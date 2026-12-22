@@ -73,7 +73,7 @@ fn owned_by_poc(filter: &FWPM_FILTER0) -> bool {
 
 /// An open filtering engine session. Closing a dynamic session makes BFE delete its objects.
 pub struct Engine {
-    handle: HANDLE,
+    pub handle: HANDLE,
     pub dynamic: bool,
 }
 

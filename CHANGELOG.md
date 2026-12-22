@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `poc-win`: shared Win32 helpers for strings, registry reads, SIDs, and timestamps.
 - Windows Sandbox runner and PoC scripts for own-process and shared-process service filtering, filter precedence, and filter lifetimes.
 - PoC script `Poc04-ServiceSidOptIn.ps1`: tests giving a service SID to services that have none, across two restarts and a revert.
+- `wfp-lab` commands `events`, `etw`, and `load`: receive WFP net events, filter changes, and TCP/IP trace events, and generate a fixed connection load.
+- PoC script `Poc06-Events.ps1`: measures content, delay, and cost of these events.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
+
+### Fixed
+
+- `svc-inventory` no longer reports a service without a service SID as independent when another service uses the same executable.

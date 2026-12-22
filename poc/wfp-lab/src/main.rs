@@ -15,15 +15,25 @@
 //! wfp-lab sublayers
 //! wfp-lab recover                                 deletes every object of the PoC provider
 //! wfp-lab token     --pid N
+//! wfp-lab events    --seconds N [--keywords N] [--queue N] [--callback-delay-ms N]
+//!                                                 receives net events and filter changes
+//! wfp-lab etw       --seconds N                   receives TCP/IP trace events
+//! wfp-lab load      --target IP:PORT [--rate N] [--seconds N] [--threads N] [--udp]
+//!                   [--listen] [--bulk-mb N]      only at a blocked or a loopback target
 //! Global: --log PATH (default: $WARDEN_POC_LOG, else wfp-lab.jsonl in the current folder)
 //! ```
 //! Results are printed to standard output as JSON. Exit code 0 on success, 1 on a failed call,
 //! 2 on invalid arguments.
 
 mod engine;
+mod etw;
+mod events;
 mod filter;
 mod keys;
+mod load;
+mod net_event;
 mod sid;
+mod stats;
 #[cfg(test)]
 mod tests;
 
@@ -39,7 +49,9 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 
 use engine::{Engine, Failure};
+use events::EventOptions;
 use filter::FilterSpec;
+use load::LoadOptions;
 
 const COMMANDS: &[&str] = &[
     "setup",
@@ -50,10 +62,16 @@ const COMMANDS: &[&str] = &[
     "sublayers",
     "recover",
     "token",
+    "events",
+    "etw",
+    "load",
 ];
-const FLAGS: &[&str] = &["--persistent", "--hard"];
+const FLAGS: &[&str] = &["--persistent", "--hard", "--udp", "--listen"];
 const DEFAULT_SUBLAYER_WEIGHT: u16 = 0x8000;
 const DEFAULT_HOLD_SECONDS: u64 = 60;
+const DEFAULT_MEASURE_SECONDS: u64 = 5;
+const DEFAULT_QUEUE: usize = 4096;
+const DEFAULT_RATE: u32 = 1000;
 const IPV4_BITS: u32 = 32;
 const PROTOCOL_TCP: u8 = 6;
 const PROTOCOL_UDP: u8 = 17;
@@ -218,6 +236,41 @@ fn hold(args: &Args, log: &Logger) -> Result<Value, Failure> {
     Ok(json!({ "held_seconds": seconds }))
 }
 
+fn event_options(args: &Args) -> Result<EventOptions, String> {
+    let delay_ms = args.number::<u64>("--callback-delay-ms")?.unwrap_or(0);
+    Ok(EventOptions {
+        seconds: args.number("--seconds")?.unwrap_or(DEFAULT_MEASURE_SECONDS),
+        keywords: args.number("--keywords")?,
+        queue: args.number("--queue")?.unwrap_or(DEFAULT_QUEUE),
+        callback_delay: Duration::from_millis(delay_ms),
+    })
+}
+
+fn load_options(args: &Args) -> Result<LoadOptions, String> {
+    Ok(LoadOptions {
+        target: args.number("--target")?.ok_or("--target is required")?,
+        rate: args.number("--rate")?.unwrap_or(DEFAULT_RATE),
+        threads: args.number("--threads")?.unwrap_or(1),
+        seconds: args.number("--seconds")?.unwrap_or(DEFAULT_MEASURE_SECONDS),
+        udp: args.flag("--udp"),
+        listen: args.flag("--listen"),
+        bulk_mb: args.number("--bulk-mb")?,
+    })
+}
+
+/// The commands that measure instead of changing filters.
+fn measure(args: &Args, log: &Logger) -> Result<Value, Failure> {
+    match args.command.as_str() {
+        "events" => events::run(&event_options(args).map_err(|_| INVALID_ARGUMENT)?, log),
+        "etw" => {
+            let seconds = args.number("--seconds").map_err(|_| INVALID_ARGUMENT)?;
+            etw::run(seconds.unwrap_or(DEFAULT_MEASURE_SECONDS), log)
+        }
+        "load" => load::run(&load_options(args).map_err(|_| INVALID_ARGUMENT)?),
+        _ => Err(INVALID_ARGUMENT),
+    }
+}
+
 fn run(args: &Args, log: &Logger) -> Result<Value, Failure> {
     match args.command.as_str() {
         "setup" => {
@@ -250,7 +303,17 @@ fn run(args: &Args, log: &Logger) -> Result<Value, Failure> {
                 .ok_or(INVALID_ARGUMENT)?;
             sid::process_token(pid)
         }
-        _ => Err(INVALID_ARGUMENT),
+        _ => measure(args, log),
+    }
+}
+
+/// Checks the options of commands that need more than one of them.
+fn validate(args: &Args) -> Result<(), String> {
+    match args.command.as_str() {
+        "add" | "hold" => filter_spec(args).map(drop),
+        "events" => event_options(args).map(drop),
+        "load" => load_options(args).map(drop),
+        _ => Ok(()),
     }
 }
 
@@ -264,11 +327,9 @@ fn parse_or_exit() -> Args {
         eprintln!("wfp-lab: unknown command {}", args.command);
         std::process::exit(EXIT_INVALID_ARGUMENTS);
     }
-    if matches!(args.command.as_str(), "add" | "hold") {
-        if let Err(message) = filter_spec(&args) {
-            eprintln!("wfp-lab: {message}");
-            std::process::exit(EXIT_INVALID_ARGUMENTS);
-        }
+    if let Err(message) = validate(&args) {
+        eprintln!("wfp-lab: {message}");
+        std::process::exit(EXIT_INVALID_ARGUMENTS);
     }
     args
 }

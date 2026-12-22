@@ -10,8 +10,8 @@ The project is in its proof-of-concept phase. There is no firewall application y
 
 ## Features
 
-- **`svc-inventory`** lists every Win32 service, per-user service templates and instances included, with its hosting process, account, image path, service DLL, service SID and SID type, co-hosted services, and the enforcement status the design expects. Read-only; runs without elevation.
-- **`wfp-lab`** adds, lists, deletes, and recovers WFP filters under a dedicated test provider and sublayer. Filter conditions: service SID, application path, remote IPv4 address or prefix, remote port, and protocol; optional weight, hard permit, and persistent flags. `hold` keeps a filter in a dynamic session that Windows removes when the process ends. It also lists all sublayers with their weights and dumps the SIDs of a process token.
+- **`svc-inventory`** lists every Win32 service, per-user service templates and instances included, with its hosting process, account, image path, service DLL, service SID and SID type, co-hosted services, services that share its executable, and the enforcement status the design expects. Read-only; runs without elevation.
+- **`wfp-lab`** adds, lists, deletes, and recovers WFP filters under a dedicated test provider and sublayer. Filter conditions: service SID, application path, remote IPv4 address or prefix, remote port, and protocol; optional weight, hard permit, and persistent flags. `hold` keeps a filter in a dynamic session that Windows removes when the process ends. It also lists all sublayers with their weights and dumps the SIDs of a process token. Three commands measure monitoring: `events` receives WFP net events and filter change notifications, `etw` receives TCP/IP trace events, and `load` makes connections at a fixed rate.
 - **`lab-svc`** hosts the test services `WardenLabA`, `WardenLabB`, and `WardenLabC` in their own processes or one shared process. Each running service opens a TCP connection to a configured target every second and logs the result.
 - **`poc-win`** holds the shared Win32 helpers: UTF-16 strings, registry reads, SID strings and account names, service SIDs, and UTC timestamps.
 - **`poc-log`** writes structured JSON Lines logs with UTC timestamps, run IDs, and named Win32, Winsock, and WFP error codes, and replaces the user profile path with `%USERPROFILE%`.
@@ -19,6 +19,7 @@ The project is in its proof-of-concept phase. There is no firewall application y
   - `Poc01-OwnProcessService.ps1`: a filter on one service SID blocks only that own-process service.
   - `Poc02-SharedProcessService.ps1`: a service SID filter in a shared process affects every co-hosted service.
   - `Poc04-ServiceSidOptIn.ps1`: what happens when a service without a service SID is given one: filtering, process tokens, whether Windows services still start (those hosted in `lsass.exe` included), and whether the change can be reverted.
+  - `Poc06-Events.ps1`: what WFP net events and TCP/IP trace events report about blocked and allowed connections, how late they arrive, and how much CPU time and memory they cost at up to 10,000 connections per second.
   - `Poc07-Precedence.ps1`: filter weights, condition combination, and interaction with Windows Defender Firewall rules.
   - `Poc08-Lifetime.ps1`: dynamic-session filters after process termination; persistent and static filters across a restart.
 
@@ -45,6 +46,8 @@ cd poc
 cargo build --release
 ```
 
+Build from the `poc` folder: Cargo reads the static C runtime setting in `poc/.cargo/config.toml` only there, and binaries without it do not start in Windows Sandbox.
+
 ### Run the service inventory
 
 ```powershell
@@ -60,11 +63,11 @@ cargo build --release
 .\poc\env\Invoke-SandboxPoc.ps1 -PocScript .\poc\env\sandbox\Poc01-OwnProcessService.ps1 -CopyPath .\poc\target\release\wfp-lab.exe, .\poc\target\release\lab-svc.exe, .\poc\env\sandbox\PocCommon.ps1
 ```
 
-`Poc08-Lifetime.ps1` needs `-Phases 2`. `Poc04-ServiceSidOptIn.ps1` needs `-Phases 3` and `.\poc\target\release\svc-inventory.exe` added to `-CopyPath`; it changes the configuration of Windows services, so run it only in the sandbox. The run folder under `poc\out\` holds every log and `out\summary.json` with the verdict. `wfp-lab recover` deletes every object of the test provider. Each script documents its parameters: `Get-Help .\poc\env\Invoke-SandboxPoc.ps1 -Full`.
+`Poc08-Lifetime.ps1` needs `-Phases 2`. `Poc04-ServiceSidOptIn.ps1` needs `-Phases 3` and `.\poc\target\release\svc-inventory.exe` added to `-CopyPath`; it changes the configuration of Windows services, so run it only in the sandbox. The run folder under `poc\out\` holds every log and `out\summary.json` with the verdict. `wfp-lab recover` deletes every object of the test provider. `wfp-lab events --keywords` changes a system-wide WFP setting that outlives the process if it is killed, and `wfp-lab load` must only target a blocked or a loopback address; `Poc06-Events.ps1` uses both inside the sandbox. Each script documents its parameters: `Get-Help .\poc\env\Invoke-SandboxPoc.ps1 -Full`.
 
 ## Running Tests
 
-The 30 unit tests cover the parts that need no elevation or WFP access: filter keys, address and protocol parsing, service classification, error names, and the service stop signal. The PoC scripts above test the filtering itself.
+The 37 unit tests cover the parts that need no elevation or WFP access: filter keys, address and protocol parsing, service classification, event decoding, latency statistics, error names, and the service stop signal. The PoC scripts above test the filtering itself.
 
 ```powershell
 cd poc

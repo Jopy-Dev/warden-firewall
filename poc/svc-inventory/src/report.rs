@@ -21,6 +21,8 @@ use crate::scm::{
 
 /// Names of the running services hosted by each process ID.
 pub type ProcessMap = BTreeMap<u32, Vec<String>>;
+/// Names of the registered services by [`executable`].
+pub type ImageMap = BTreeMap<String, Vec<String>>;
 
 #[derive(Serialize)]
 pub struct ServiceRecord {
@@ -40,6 +42,8 @@ pub struct ServiceRecord {
     sid_type: &'static str,
     service_sid: Option<String>,
     co_hosted: Vec<String>,
+    /// Other services with the same executable; empty for `svchost.exe`, where the service SID counts.
+    image_shared_with: Vec<String>,
     expected_enforcement: &'static str,
     query_error: Option<u32>,
 }
@@ -131,12 +135,14 @@ fn lacks_service_sid(record: &ServiceRecord) -> bool {
     matches!(record.sid_type, "none" | "query failed") || record.service_sid.is_none()
 }
 
-/// Status for a service without a service SID: only its own executable can identify it.
+/// Status for a service without a service SID: only an executable of its own can identify it.
 fn status_without_sid(record: &ServiceRecord) -> &'static str {
     if record.kind == "per-user instance" {
         "not enforceable: per-user instance without a service SID"
     } else if record.in_svchost || record.image_path.is_empty() {
         "not enforceable: no service SID"
+    } else if !record.image_shared_with.is_empty() {
+        "not enforceable: shares its executable with another service"
     } else {
         "independent by image path (no service SID)"
     }
@@ -172,12 +178,51 @@ pub fn group_by_process(services: &[EnumeratedService]) -> ProcessMap {
     map
 }
 
+/// Lower-case path of the executable in a service command line: without quotes and arguments, with
+/// `%SystemRoot%` expanded, so that different spellings of one path compare equal.
+fn executable(image_path: &str) -> String {
+    const EXTENSION: &str = ".exe";
+    let lower = image_path.trim_start_matches('"').to_ascii_lowercase();
+    let end = lower
+        .find(EXTENSION)
+        .map_or(lower.len(), |start| start + EXTENSION.len());
+    let system_root = std::env::var("SystemRoot")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    lower[..end].replace("%systemroot%", &system_root)
+}
+
+/// Groups all services, running or not, by executable.
+#[must_use]
+pub fn group_by_image(services: &[(EnumeratedService, ServiceDetails)]) -> ImageMap {
+    let mut map = ImageMap::new();
+    for (service, details) in services {
+        if let Some(config) = &details.config {
+            map.entry(executable(&config.binary_path))
+                .or_default()
+                .push(service.name.clone());
+        }
+    }
+    map
+}
+
+/// The members of a group other than `name`.
+fn others(group: Option<&Vec<String>>, name: &str) -> Vec<String> {
+    group
+        .into_iter()
+        .flatten()
+        .filter(|member| *member != name)
+        .cloned()
+        .collect()
+}
+
 /// Combines the SCM entry, its details, and registry data into one record.
 #[must_use]
 pub fn build_record(
     service: EnumeratedService,
     details: ServiceDetails,
     by_process: &ProcessMap,
+    by_image: &ImageMap,
 ) -> ServiceRecord {
     let key = format!(r"SYSTEM\CurrentControlSet\Services\{}", service.name);
     let image_path = details
@@ -187,22 +232,22 @@ pub fn build_record(
         .unwrap_or_default();
     let process_id =
         (service.state == SERVICE_RUNNING && service.process_id != 0).then_some(service.process_id);
-    let co_hosted = process_id
-        .and_then(|pid| by_process.get(&pid))
-        .map(|names| {
-            names
-                .iter()
-                .filter(|n| **n != service.name)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let co_hosted = others(
+        process_id.and_then(|pid| by_process.get(&pid)),
+        &service.name,
+    );
+    let in_svchost = image_path.to_ascii_lowercase().contains(r"\svchost.exe");
+    let image_shared_with = if in_svchost {
+        Vec::new()
+    } else {
+        others(by_image.get(&executable(&image_path)), &service.name)
+    };
     let mut record = ServiceRecord {
         service_dll: poc_win::registry_string(&format!(r"{key}\Parameters"), "ServiceDll")
             .or_else(|| poc_win::registry_string(&key, "ServiceDll")),
         split_disabled: poc_win::registry_dword(&key, "SvcHostSplitDisable") == Some(1),
         service_sid: poc_win::service_sid(&service.name),
-        in_svchost: image_path.to_ascii_lowercase().contains(r"\svchost.exe"),
+        in_svchost,
         kind: kind_name(service.service_type),
         state: state_name(service.state),
         start: details
@@ -219,6 +264,7 @@ pub fn build_record(
         process_id,
         image_path,
         co_hosted,
+        image_shared_with,
         expected_enforcement: "",
     };
     record.expected_enforcement = expected_enforcement(&record);

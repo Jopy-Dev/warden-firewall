@@ -24,12 +24,17 @@ fn collect() -> Result<Report, String> {
     let services = scm::enumerate_services(&manager, ALL_SERVICE_TYPES)
         .map_err(|e| format!("EnumServicesStatusExW failed: {}", poc_log::error_value(e)))?;
     let by_process = report::group_by_process(&services);
-    let records: Vec<_> = services
+    let detailed: Vec<_> = services
         .into_iter()
         .map(|service| {
             let details = scm::query_details(&manager, &service.name);
-            report::build_record(service, details, &by_process)
+            (service, details)
         })
+        .collect();
+    let by_image = report::group_by_image(&detailed);
+    let records: Vec<_> = detailed
+        .into_iter()
+        .map(|(service, details)| report::build_record(service, details, &by_process, &by_image))
         .collect();
     let summary = report::summarize(&records, &by_process, win32_only);
     Ok(Report::new(summary, records))

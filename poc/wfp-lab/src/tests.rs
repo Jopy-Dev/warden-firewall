@@ -1,17 +1,22 @@
 // Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::net::Ipv4Addr;
+
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_NONE, FWPM_FILTER_FLAG_PERSISTENT,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT,
 };
 
-use super::{parse_address, parse_protocol};
+use super::{load_options, parse_address, parse_protocol, Args};
+use crate::etw::describe_payload;
 use crate::filter::FilterSpec;
 use crate::keys::{
     action_name, filter_key, guid_eq, guid_string, layer_from_name, layer_name, PROVIDER_KEY,
 };
+use crate::net_event::app_path;
+use crate::stats::Histogram;
 
 fn spec(persistent: bool, hard: bool) -> FilterSpec {
     FilterSpec {
@@ -102,6 +107,66 @@ fn protocol_names_and_numbers() {
 fn invalid_protocols_are_rejected() {
     assert!(parse_protocol(Some("icmp")).is_err());
     assert!(parse_protocol(Some("256")).is_err());
+}
+
+#[test]
+fn histogram_reports_bucket_bounds_and_the_exact_maximum() {
+    let mut histogram = Histogram::new();
+    assert_eq!(histogram.percentile_us(50), None);
+    for us in 1..=100 {
+        histogram.record(us * 100 - 1);
+    }
+    assert_eq!(histogram.percentile_us(50), Some(5_000));
+    assert_eq!(histogram.percentile_us(99), Some(9_900));
+    histogram.record(u64::MAX);
+    assert_eq!(histogram.to_json()["max"], u64::MAX);
+}
+
+#[test]
+fn app_path_stops_at_the_terminator() {
+    let bytes: Vec<u8> = "\\device\\a.exe\0junk"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(app_path(&bytes), "\\device\\a.exe");
+    assert_eq!(app_path(&[]), "");
+}
+
+#[test]
+fn trace_payload_has_network_order_endpoints() {
+    const PID: u32 = 4321;
+    let (remote, local) = (Ipv4Addr::new(8, 8, 4, 4), Ipv4Addr::LOCALHOST);
+    let (remote_port, local_port) = (443u16, 50_000u16);
+    let mut data = Vec::new();
+    data.extend(PID.to_le_bytes());
+    data.extend(0u32.to_le_bytes());
+    data.extend(remote.octets());
+    data.extend(local.octets());
+    data.extend(remote_port.to_be_bytes());
+    data.extend(local_port.to_be_bytes());
+    let payload = describe_payload(&data);
+    assert_eq!(payload["pid"], PID);
+    assert_eq!(payload["remote"], "8.8.4.4:443");
+    assert_eq!(payload["local"], "127.0.0.1:50000");
+    data.pop();
+    assert!(describe_payload(&data).is_null());
+}
+
+#[test]
+fn load_needs_a_valid_target() {
+    let args = |target: Option<&str>| Args {
+        command: String::from("load"),
+        options: target
+            .map(|t| (String::from("--target"), t.to_owned()))
+            .into_iter()
+            .collect(),
+        flags: Vec::new(),
+    };
+    assert!(load_options(&args(None)).is_err());
+    assert!(load_options(&args(Some("example:443"))).is_err());
+    let options = load_options(&args(Some("127.0.0.1:443"))).expect("valid target");
+    assert_eq!(options.rate, 1000);
+    assert!(!options.listen);
 }
 
 #[test]
