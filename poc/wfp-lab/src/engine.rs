@@ -12,26 +12,35 @@ use std::ptr::{null, null_mut};
 
 use poc_win::wide;
 use serde_json::{json, Value};
-use windows_sys::Win32::Foundation::{FWP_E_ALREADY_EXISTS, FWP_E_FILTER_NOT_FOUND, HANDLE};
+use windows_sys::core::GUID;
+use windows_sys::Win32::Foundation::{
+    FWP_E_ALREADY_EXISTS, FWP_E_FILTER_NOT_FOUND, FWP_E_WRONG_SESSION, HANDLE,
+};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterCreateEnumHandle0,
     FwpmFilterDeleteByKey0, FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0, FwpmFreeMemory0,
     FwpmProviderAdd0, FwpmProviderDeleteByKey0, FwpmSubLayerAdd0, FwpmSubLayerCreateEnumHandle0,
     FwpmSubLayerDeleteByKey0, FwpmSubLayerDestroyEnumHandle0, FwpmSubLayerEnum0,
     FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0, FWPM_FILTER0,
-    FWPM_PROVIDER0, FWPM_PROVIDER_FLAG_PERSISTENT, FWPM_SESSION0, FWPM_SESSION_FLAG_DYNAMIC,
-    FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT, FWP_EMPTY, FWP_UINT64,
+    FWPM_FILTER_ENUM_TEMPLATE0, FWPM_PROVIDER0, FWPM_PROVIDER_FLAG_PERSISTENT, FWPM_SESSION0,
+    FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT, FWP_BYTE_BLOB,
+    FWP_EMPTY, FWP_FILTER_ENUM_FLAG_BOOTTIME_ONLY, FWP_UINT64,
 };
 use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_DEFAULT;
 
+use crate::exchange::Installed;
 use crate::filter::{describe_added, ConditionStorage, FilterSpec};
 use crate::keys::{
-    action_name, filter_key, guid_eq, guid_string, layer_name, PROVIDER_KEY, SUBLAYER_KEY,
+    action_name, filter_key, guid_eq, guid_string, layer_name, LAYERS, PROVIDER_KEY, SUBLAYER_KEY,
 };
 
 const ERROR_SUCCESS: u32 = 0;
 const ALREADY_EXISTS: u32 = FWP_E_ALREADY_EXISTS.cast_unsigned();
 const FILTER_NOT_FOUND: u32 = FWP_E_FILTER_NOT_FOUND.cast_unsigned();
+const WRONG_SESSION: u32 = FWP_E_WRONG_SESSION.cast_unsigned();
+pub const DEFAULT_SUBLAYER_WEIGHT: u16 = 0x8000;
+/// `actionMask` that matches filters with any action.
+const ANY_ACTION: u32 = u32::MAX;
 /// Entries requested per enumeration call.
 const ENUM_PAGE: u32 = 256;
 
@@ -79,8 +88,14 @@ pub struct Engine {
 
 impl Engine {
     pub fn open(dynamic: bool) -> Result<Engine, Failure> {
+        Engine::open_with_wait(dynamic, 0)
+    }
+
+    /// Waits at most `wait_ms` for the transaction lock; 0 is the default of Windows, 15 s.
+    pub fn open_with_wait(dynamic: bool, wait_ms: u32) -> Result<Engine, Failure> {
         // SAFETY: a zeroed FWPM_SESSION0 is a valid default session description.
         let mut session: FWPM_SESSION0 = unsafe { zeroed() };
+        session.txnWaitTimeoutInMSec = wait_ms;
         if dynamic {
             session.flags = FWPM_SESSION_FLAG_DYNAMIC;
         }
@@ -175,9 +190,34 @@ impl Engine {
         }))
     }
 
+    /// Adds a filter and returns its description for the log.
     pub fn add_filter(&self, spec: &FilterSpec) -> Result<Value, Failure> {
         let mut storage = ConditionStorage::from_spec(spec)?;
+        let (id, conditions) = self.submit(spec, &mut storage)?;
+        Ok(describe_added(
+            spec,
+            &storage,
+            &filter_key(&spec.name),
+            id,
+            conditions,
+            self.dynamic,
+        ))
+    }
+
+    /// Adds a filter without describing it.
+    pub fn add_spec(&self, spec: &FilterSpec) -> Result<(), Failure> {
+        let mut storage = ConditionStorage::from_spec(spec)?;
+        self.submit(spec, &mut storage).map(drop)
+    }
+
+    /// Returns the runtime ID of the new filter and the number of its conditions.
+    fn submit(
+        &self,
+        spec: &FilterSpec,
+        storage: &mut ConditionStorage,
+    ) -> Result<(u64, usize), Failure> {
         let mut conditions = storage.conditions(spec);
+        let mut tag = spec.tag.map(u64::to_le_bytes);
         let mut name = wide(&spec.name);
         let mut description = wide("warden PoC filter");
         let mut provider_key = PROVIDER_KEY;
@@ -193,6 +233,12 @@ impl Engine {
             filter.displayData.description = description.as_mut_ptr();
             filter.flags = spec.flags();
             filter.providerKey = &raw mut provider_key;
+            if let Some(tag) = tag.as_mut() {
+                filter.providerData = FWP_BYTE_BLOB {
+                    size: poc_win::byte_len(tag),
+                    data: tag.as_mut_ptr(),
+                };
+            }
             filter.layerKey = spec.layer;
             filter.subLayerKey = SUBLAYER_KEY;
             match storage.weight.as_mut() {
@@ -212,40 +258,108 @@ impl Engine {
             FwpmFilterAdd0(self.handle, &raw const filter, null_mut(), &raw mut id)
         };
         check("FwpmFilterAdd0", rc)?;
-        Ok(describe_added(
-            spec,
-            &storage,
-            &key,
-            id,
-            conditions.len(),
-            self.dynamic,
-        ))
+        Ok((id, conditions.len()))
+    }
+
+    pub fn delete_key(&self, key: &GUID) -> Result<(), Failure> {
+        // SAFETY: valid engine handle and key.
+        let rc = unsafe { FwpmFilterDeleteByKey0(self.handle, key) };
+        check("FwpmFilterDeleteByKey0", rc)
     }
 
     pub fn delete_filter(&self, name: &str) -> Result<Value, Failure> {
         let key = filter_key(name);
-        // SAFETY: valid engine handle and key.
-        let rc = unsafe { FwpmFilterDeleteByKey0(self.handle, &raw const key) };
-        check("FwpmFilterDeleteByKey0", rc)?;
+        self.delete_key(&key)?;
         Ok(json!({ "name": name, "filter_key": guid_string(&key) }))
     }
 
-    /// All filters of the PoC provider.
-    pub fn list_filters(&self) -> Result<Vec<Value>, Failure> {
+    /// All filters of the PoC provider, or only its boot-time filters.
+    pub fn list_filters(&self, boot_time: bool) -> Result<Vec<Value>, Failure> {
         let mut result = Vec::new();
-        self.for_each_filter(|filter| {
+        let visit = |filter: &FWPM_FILTER0| {
             if owned_by_poc(filter) {
                 result.push(describe_filter(filter));
+            }
+        };
+        if boot_time {
+            self.for_each_boot_filter(visit)?;
+        } else {
+            self.for_each_filter(visit)?;
+        }
+        Ok(result)
+    }
+
+    /// Key, tag, and action of the filters of the PoC provider, without the boot-time ones. Asks
+    /// for this provider only, at the layers that this tool uses: reading every filter of Windows
+    /// takes many times as long.
+    pub fn own_filters(&self) -> Result<Vec<Installed>, Failure> {
+        let mut result = Vec::new();
+        for (_, layer) in LAYERS {
+            self.for_each_own_filter(layer, |filter| {
+                result.push(Installed {
+                    key: filter.filterKey,
+                    tag: provider_tag(filter),
+                    action: filter.action.r#type,
+                });
+            })?;
+        }
+        Ok(result)
+    }
+
+    /// The filters of the PoC provider at one layer, without the boot-time ones.
+    pub fn for_each_own_filter(
+        &self,
+        layer: GUID,
+        visit: impl FnMut(&FWPM_FILTER0),
+    ) -> Result<(), Failure> {
+        let mut provider = PROVIDER_KEY;
+        // SAFETY: a zeroed template is valid; the provider key outlives the enumeration.
+        let mut template: FWPM_FILTER_ENUM_TEMPLATE0 = unsafe { zeroed() };
+        template.providerKey = &raw mut provider;
+        template.layerKey = layer;
+        template.actionMask = ANY_ACTION;
+        self.enumerate(&raw const template, visit)
+    }
+
+    /// Keys of the filters of everyone else, to see that a test leaves them alone.
+    pub fn other_filters(&self) -> Result<Vec<Value>, Failure> {
+        let mut result = Vec::new();
+        self.for_each_filter(|filter| {
+            if !owned_by_poc(filter) {
+                result.push(Value::from(guid_string(&filter.filterKey)));
             }
         })?;
         Ok(result)
     }
 
-    fn for_each_filter(&self, mut visit: impl FnMut(&FWPM_FILTER0)) -> Result<(), Failure> {
+    /// Every filter of Windows, the boot-time ones included (measured in PoC-08).
+    fn for_each_filter(&self, visit: impl FnMut(&FWPM_FILTER0)) -> Result<(), Failure> {
+        self.enumerate(null(), visit)
+    }
+
+    /// The boot-time filters of the layers that this tool uses. A request for certain filters names
+    /// one layer and leaves out the boot-time ones, unless it asks for them.
+    fn for_each_boot_filter(&self, mut visit: impl FnMut(&FWPM_FILTER0)) -> Result<(), Failure> {
+        for (_, layer) in LAYERS {
+            // SAFETY: a zeroed template is valid and matches filters of any provider.
+            let mut template: FWPM_FILTER_ENUM_TEMPLATE0 = unsafe { zeroed() };
+            template.layerKey = layer;
+            template.flags = FWP_FILTER_ENUM_FLAG_BOOTTIME_ONLY;
+            template.actionMask = ANY_ACTION;
+            self.enumerate(&raw const template, &mut visit)?;
+        }
+        Ok(())
+    }
+
+    fn enumerate(
+        &self,
+        template: *const FWPM_FILTER_ENUM_TEMPLATE0,
+        mut visit: impl FnMut(&FWPM_FILTER0),
+    ) -> Result<(), Failure> {
         let mut enum_handle: HANDLE = null_mut();
-        // SAFETY: a null template enumerates every filter; the handle is destroyed below.
+        // SAFETY: the template is null for "every filter" or valid; the handle is destroyed below.
         check("FwpmFilterCreateEnumHandle0", unsafe {
-            FwpmFilterCreateEnumHandle0(self.handle, null(), &raw mut enum_handle)
+            FwpmFilterCreateEnumHandle0(self.handle, template, &raw mut enum_handle)
         })?;
         let outcome = loop {
             let mut entries: *mut *mut FWPM_FILTER0 = null_mut();
@@ -321,21 +435,29 @@ impl Engine {
         outcome.map(|()| result)
     }
 
-    /// Deletes every filter of the PoC provider, then the sublayer and the provider.
+    /// Deletes every filter of the PoC provider, the boot-time ones included, then the sublayer and
+    /// the provider. Filters of another program's dynamic session cannot be deleted from here; they
+    /// are counted, and they end with that program.
     pub fn recover(&self) -> Result<Value, Failure> {
         let mut keys = Vec::new();
-        self.for_each_filter(|filter| {
+        let mut collect = |filter: &FWPM_FILTER0| {
             if owned_by_poc(filter) {
                 keys.push(filter.filterKey);
             }
-        })?;
+        };
+        self.for_each_filter(&mut collect)?;
+        self.for_each_boot_filter(&mut collect)?;
         let mut deleted = 0;
+        let mut in_other_session = 0;
         for key in &keys {
             // SAFETY: valid engine handle and key.
-            let rc = unsafe { FwpmFilterDeleteByKey0(self.handle, key) };
-            if rc != FILTER_NOT_FOUND {
-                check("FwpmFilterDeleteByKey0", rc)?;
-                deleted += 1;
+            match unsafe { FwpmFilterDeleteByKey0(self.handle, key) } {
+                FILTER_NOT_FOUND => {}
+                WRONG_SESSION => in_other_session += 1,
+                rc => {
+                    check("FwpmFilterDeleteByKey0", rc)?;
+                    deleted += 1;
+                }
             }
         }
         let (sublayer_key, provider_key) = (SUBLAYER_KEY, PROVIDER_KEY);
@@ -348,6 +470,7 @@ impl Engine {
         };
         Ok(json!({
             "filters_deleted": deleted,
+            "filters_in_other_session": in_other_session,
             "sublayer": poc_log::error_value(sublayer_rc),
             "provider": poc_log::error_value(provider_rc),
         }))
@@ -359,6 +482,16 @@ impl Drop for Engine {
         // SAFETY: the handle came from FwpmEngineOpen0 and is closed exactly once.
         let _ = unsafe { FwpmEngineClose0(self.handle) };
     }
+}
+
+/// The number that [`FilterSpec::tag`] stored with a filter.
+fn provider_tag(filter: &FWPM_FILTER0) -> Option<u64> {
+    let blob = &filter.providerData;
+    if blob.data.is_null() || blob.size != u64::BITS / u8::BITS {
+        return None;
+    }
+    // SAFETY: BFE returned `size` bytes at `data`, which is the size of the number.
+    Some(unsafe { blob.data.cast::<u64>().read_unaligned() })
 }
 
 fn describe_filter(filter: &FWPM_FILTER0) -> Value {

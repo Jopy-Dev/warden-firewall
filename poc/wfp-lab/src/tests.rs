@@ -1,38 +1,40 @@
 // Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_NONE, FWPM_FILTER_FLAG_PERSISTENT,
-    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT,
+    FWPM_FILTER_FLAG_BOOTTIME, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_NONE,
+    FWPM_FILTER_FLAG_PERSISTENT, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK,
+    FWP_ACTION_PERMIT,
 };
 
 use crate::address::{parse_subnet, Subnet};
-use crate::args::{load_options, parse_protocol, Args};
+use crate::args::{filter_spec, load_options, parse_protocol, Args};
 use crate::etw::describe_payload;
+use crate::exchange::{Drill, Installed, Plan};
 use crate::filter::FilterSpec;
 use crate::keys::{
     action_name, filter_key, guid_eq, guid_string, layer_from_name, layer_name, PROVIDER_KEY,
 };
+use crate::policy::{pause_filters, weight, Band, Mode, Policy};
+use crate::state::{Limit, State, Wish};
 use crate::stats::Histogram;
+use crate::watch::{parse_cells, Kind, Track};
 
 fn spec(persistent: bool, hard: bool) -> FilterSpec {
     FilterSpec {
-        name: String::from("test"),
-        layer: FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-        action: FWP_ACTION_BLOCK,
         hard,
         persistent,
-        weight: None,
-        service: None,
-        sid: None,
-        app: None,
-        remote: Vec::new(),
-        remote_port: None,
-        local_port: None,
-        protocol: None,
+        ..FilterSpec::base(
+            String::from("test"),
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FWP_ACTION_BLOCK,
+        )
     }
 }
 
@@ -187,4 +189,287 @@ fn filter_flags() {
         spec(false, true).flags(),
         FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT
     );
+}
+
+#[test]
+fn a_filter_is_persistent_or_boot_time() {
+    let args = |flags: &[&str]| Args {
+        command: String::from("add"),
+        options: [
+            ("--name", "x"),
+            ("--layer", "connect4"),
+            ("--action", "block"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .into(),
+        flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
+    };
+    let boot_time = filter_spec(&args(&["--boot-time"])).expect("valid filter");
+    assert_eq!(boot_time.flags(), FWPM_FILTER_FLAG_BOOTTIME);
+    assert!(filter_spec(&args(&["--boot-time", "--persistent"])).is_err());
+}
+
+const POLICY: &str = r#"{"profiles": {
+    "A": {"ballast": 3, "rules": [
+        {"id": "both", "band": "user", "action": "block", "remote": ["127.0.0.2", "::1"], "port": 7101},
+        {"id": "swap", "band": "program", "action": "permit", "remote": ["127.0.0.2"], "port": 7102},
+        {"id": "all", "band": "default", "action": "block"}]},
+    "B": {"rules": [
+        {"id": "swap", "band": "program", "action": "block", "remote": ["127.0.0.2"], "port": 7102}]}}}"#;
+
+fn names(filters: &[FilterSpec]) -> Vec<&str> {
+    filters.iter().map(|filter| filter.name.as_str()).collect()
+}
+
+/// The filters as Windows would report them after they were added.
+fn as_installed(filters: &[FilterSpec]) -> Vec<Installed> {
+    let report = |spec: &FilterSpec| Installed {
+        key: filter_key(&spec.name),
+        tag: spec.tag,
+        action: spec.action,
+    };
+    filters.iter().map(report).collect()
+}
+
+#[test]
+fn bands_decide_before_the_position_of_a_rule() {
+    let bands = [
+        Band::Essential,
+        Band::User,
+        Band::Privacy,
+        Band::Update,
+        Band::Pause,
+        Band::Program,
+        Band::Default,
+    ];
+    for pair in bands.windows(2) {
+        assert!(weight(pair[0], usize::MAX) > weight(pair[1], 0), "{pair:?}");
+    }
+    assert!(weight(Band::User, 0) > weight(Band::User, 1));
+}
+
+#[test]
+fn a_rule_becomes_one_filter_per_ip_version() {
+    let policy = Policy::parse(POLICY).expect("valid policy");
+    let filters = policy.wanted(Mode::Enable, "A").filters;
+    let expected = [
+        "both#connect4",
+        "both#connect6",
+        "swap#connect4",
+        "all#connect4",
+        "all#connect6",
+        "ballast-A-0#connect4",
+        "ballast-A-1#connect4",
+        "ballast-A-2#connect4",
+    ];
+    assert_eq!(names(filters), expected);
+    assert!(filters.iter().all(|filter| filter.persistent));
+}
+
+#[test]
+fn pause_keeps_the_filters_and_disable_has_none() {
+    let policy = Policy::parse(POLICY).expect("valid policy");
+    let enabled = policy.wanted(Mode::Enable, "A").filters;
+    assert_eq!(
+        names(policy.wanted(Mode::Pause, "A").filters),
+        names(enabled)
+    );
+    assert!(policy.wanted(Mode::Disable, "A").filters.is_empty());
+    assert!(pause_filters().iter().all(|filter| !filter.persistent));
+}
+
+#[test]
+fn invalid_policies_are_rejected() {
+    for text in [
+        "",
+        "{}",
+        r#"{"profiles": {"A": {}}}"#,
+        r#"{"profiles": {"A": {"rules": [{"id": "x", "band": "none", "action": "block"}]}}}"#,
+        r#"{"profiles": {"A": {"rules": [{"id": "x", "band": "user", "action": "ask"}]}}}"#,
+        r#"{"profiles": {"A": {"rules": [{"id": "x", "band": "user", "action": "block", "remote": ["y"]}]}}}"#,
+    ] {
+        assert!(Policy::parse(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_plan_touches_only_what_differs() {
+    let policy = Policy::parse(POLICY).expect("valid policy");
+    let (a, b) = (
+        policy.wanted(Mode::Enable, "A").filters,
+        policy.wanted(Mode::Enable, "B").filters,
+    );
+    let same = Plan::new(&as_installed(a), a, false);
+    assert_eq!((same.delete.len(), same.add.len(), same.kept), (0, 0, 8));
+    // "swap" has the same key in both profiles and another content.
+    let switch = Plan::new(&as_installed(a), b, false);
+    assert_eq!(
+        (switch.delete.len(), switch.add.len(), switch.kept),
+        (8, 1, 0)
+    );
+    let wiped = Plan::new(&as_installed(a), a, true);
+    assert_eq!((wiped.delete.len(), wiped.add.len(), wiped.kept), (8, 8, 0));
+}
+
+#[test]
+fn a_plan_repairs_missing_changed_and_unknown_filters() {
+    let policy = Policy::parse(POLICY).expect("valid policy");
+    let wanted = policy.wanted(Mode::Enable, "A").filters;
+    let mut installed = as_installed(wanted);
+    installed.remove(0);
+    installed[0].tag = None;
+    installed.push(Installed {
+        key: filter_key("stray"),
+        tag: None,
+        action: FWP_ACTION_BLOCK,
+    });
+    let plan = Plan::new(&installed, wanted, false);
+    let added: Vec<&str> = plan.add.iter().map(|spec| spec.name.as_str()).collect();
+    assert_eq!(added, ["both#connect4", "both#connect6"]);
+    assert_eq!((plan.delete.len(), plan.kept), (2, 6));
+}
+
+#[test]
+fn drills_are_read_from_words() {
+    let mut drill = Drill::default();
+    for word in [
+        "hold:filters-half",
+        r"trace:C:\lab\trace.txt",
+        "fail:permit",
+        "wipe",
+        "no-transaction",
+        "wrong-order",
+    ] {
+        assert_eq!(drill.arm(word), Ok(()), "{word}");
+    }
+    assert_eq!(drill.hold.as_deref(), Some("filters-half"));
+    assert_eq!(drill.trace, Some(PathBuf::from(r"C:\lab\trace.txt")));
+    assert_eq!(drill.fail.as_deref(), Some("permit"));
+    assert!(drill.wipe && drill.no_transaction && drill.wrong_order);
+    for word in ["hold", "wipe:x", "other", ""] {
+        assert!(drill.arm(word).is_err(), "{word}");
+    }
+}
+
+fn paused(until_ms: u64, length_ms: u64) -> Wish {
+    Wish {
+        mode: Mode::Pause,
+        profile: String::from("A"),
+        limit: Some(Limit {
+            until_ms,
+            length_ms,
+        }),
+    }
+}
+
+#[test]
+fn a_pause_ends_at_its_time_or_when_the_clock_was_set_back() {
+    let pause = paused(5_000, 2_000);
+    assert_eq!(pause.time_left(4_000), Some(Duration::from_secs(1)));
+    assert_eq!(pause.clone().at(4_000), pause);
+    for now in [5_000, 9_000, 2_999] {
+        assert_eq!(pause.clone().at(now).mode, Mode::Enable, "{now}");
+    }
+    let unlimited = Wish::new(Mode::Pause, "A", None);
+    assert_eq!(unlimited.time_left(u64::MAX), None);
+    let enable = Wish::new(Mode::Enable, "A", Some(Duration::from_secs(1)));
+    assert_eq!(enable.limit, None);
+}
+
+#[test]
+fn the_mode_file_keeps_a_change_that_was_not_completed() {
+    let state = State {
+        done: Wish::new(Mode::Disable, "A", None),
+        intent: Some(paused(5_000, 2_000)),
+    };
+    let text = state.to_json().to_string();
+    assert_eq!(State::parse(&text), Ok(state.clone()));
+    assert_eq!(state.wanted(4_000).mode, Mode::Pause);
+    assert_eq!(state.wanted(5_000).mode, Mode::Enable);
+    let settled = State::settled(state.done.clone());
+    assert_eq!(State::parse(&settled.to_json().to_string()), Ok(settled));
+}
+
+#[test]
+fn damaged_and_newer_mode_files_are_rejected() {
+    let valid = State::settled(Wish::new(Mode::Enable, "A", None))
+        .to_json()
+        .to_string();
+    assert!(State::parse(&valid).is_ok());
+    for text in [
+        String::new(),
+        valid[..valid.len() / 2].to_owned(),
+        valid.replace("\"schema\":1", "\"schema\":2"),
+        valid.replace("enable", "other"),
+        valid.replace("\"intent\":null", "\"intent\":{}"),
+    ] {
+        assert!(State::parse(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn the_mode_file_is_replaced_as_a_whole() {
+    let folder = std::env::temp_dir().join(format!("wfp-lab-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("temporary folder");
+    let path = folder.join("state.json");
+    for mode in [Mode::Enable, Mode::Disable] {
+        let state = State::settled(Wish::new(mode, "A", None));
+        state.store(&path).expect("stored");
+        assert_eq!(State::load(&path), Ok(state));
+    }
+    // A folder in the place of the draft makes the next write fail; the file stays as it was.
+    std::fs::create_dir(folder.join("state.json.tmp")).expect("folder");
+    let refused = State::settled(Wish::new(Mode::Pause, "A", None)).store(&path);
+    assert!(refused.is_err());
+    assert_eq!(
+        State::load(&path).map(|state| state.done.mode),
+        Ok(Mode::Disable)
+    );
+    std::fs::remove_dir_all(&folder).expect("removed");
+}
+
+#[test]
+fn a_track_lists_outcomes_in_their_order() {
+    let mut track = Track::default();
+    for (window, outcome, start) in [
+        (0, "ok", 0),
+        (1, "ok", 10),
+        (1, "ok", 20),
+        (1, "stop", 50),
+        (1, "ok", 60),
+    ] {
+        track.add(window, String::from(outcome), start, start + 5);
+    }
+    let runs = track.describe(1);
+    let order: Vec<_> = runs.as_array().expect("runs").iter().collect();
+    let outcomes: Vec<_> = order.iter().map(|run| run["outcome"].as_str()).collect();
+    assert_eq!(outcomes, [Some("ok"), Some("stop"), Some("ok")]);
+    assert_eq!(order[0]["count"], 2);
+    assert_eq!(order[1]["gap_us"], 25);
+    assert_eq!(track.describe(2), serde_json::json!([]));
+}
+
+#[test]
+fn cells_need_a_name_an_address_and_a_kind() {
+    let cells = parse_cells(r#"[{"name": "a", "target": "[::1]:7101", "kind": "open"}]"#);
+    assert_eq!(cells.map(|cells| cells[0].kind), Ok(Kind::Open));
+    for text in [
+        "{}",
+        r#"[{"name": "a", "target": "::1", "kind": "new"}]"#,
+        r#"[{"name": "a", "target": "127.0.0.1:1", "kind": "x"}]"#,
+    ] {
+        assert!(parse_cells(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn filter_names_of_a_profile_are_unique() {
+    let policy = Policy::parse(POLICY).expect("valid policy");
+    let filters = policy.wanted(Mode::Enable, "A").filters;
+    let keys: HashSet<String> = filters
+        .iter()
+        .chain(&pause_filters())
+        .map(|filter| guid_string(&filter_key(&filter.name)))
+        .collect();
+    assert_eq!(keys.len(), filters.len() + pause_filters().len());
 }

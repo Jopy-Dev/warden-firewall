@@ -40,7 +40,7 @@ pub struct LoadOptions {
 /// Attempts by outcome name.
 type Outcomes = BTreeMap<String, u64>;
 
-fn failure(api: &'static str, error: &std::io::Error) -> Failure {
+pub fn failure(api: &'static str, error: &std::io::Error) -> Failure {
     let code = error.raw_os_error().map(i32::cast_unsigned);
     Failure {
         api,
@@ -80,7 +80,7 @@ fn attempt(options: &LoadOptions) -> std::io::Result<()> {
     }
 }
 
-fn outcome_name(result: &std::io::Result<()>) -> String {
+pub fn outcome_name(result: &std::io::Result<()>) -> String {
     match result {
         Ok(()) => String::from("ok"),
         Err(error) if error.kind() == ErrorKind::TimedOut => String::from("timeout"),

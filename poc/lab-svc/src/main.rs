@@ -57,7 +57,7 @@ const NO_ERROR: u32 = 0;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 const DEFAULT_TARGET: &str = "8.8.4.4:443";
 const DEFAULT_INTERVAL_MS: u32 = 1000;
-const MIN_INTERVAL_MS: u32 = 100;
+const MIN_INTERVAL_MS: u32 = 10;
 const DEFAULT_LOG_DIR: &str = r"C:\poc\out";
 /// Wait hint reported to the SCM while starting or stopping.
 const PENDING_WAIT_HINT_MS: u32 = 3000;

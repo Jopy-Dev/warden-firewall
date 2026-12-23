@@ -13,11 +13,11 @@ use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmGetAppIdFromFileName0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ALE_USER_ID,
     FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
-    FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT,
-    FWPM_FILTER_FLAG_NONE, FWPM_FILTER_FLAG_PERSISTENT, FWP_ACTION_TYPE, FWP_BYTE_BLOB,
-    FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE, FWP_MATCH_EQUAL,
-    FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK,
-    FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
+    FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_BOOTTIME,
+    FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_NONE, FWPM_FILTER_FLAG_PERSISTENT,
+    FWP_ACTION_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE,
+    FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK,
+    FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -38,6 +38,8 @@ pub struct FilterSpec {
     pub action: FWP_ACTION_TYPE,
     pub hard: bool,
     pub persistent: bool,
+    /// Enforced from the start of the network until the filtering engine has loaded its filters.
+    pub boot_time: bool,
     pub weight: Option<u64>,
     pub service: Option<String>,
     pub sid: Option<String>,
@@ -46,15 +48,41 @@ pub struct FilterSpec {
     pub remote_port: Option<u16>,
     pub local_port: Option<u16>,
     pub protocol: Option<u8>,
+    /// Stored with the filter as provider data, to recognize its content later.
+    pub tag: Option<u64>,
 }
 
 impl FilterSpec {
+    /// A filter without conditions that lasts until the filtering engine stops.
+    pub fn base(name: String, layer: GUID, action: FWP_ACTION_TYPE) -> FilterSpec {
+        FilterSpec {
+            name,
+            layer,
+            action,
+            hard: false,
+            persistent: false,
+            boot_time: false,
+            weight: None,
+            service: None,
+            sid: None,
+            app: None,
+            remote: Vec::new(),
+            remote_port: None,
+            local_port: None,
+            protocol: None,
+            tag: None,
+        }
+    }
+
     pub fn flags(&self) -> u32 {
         let mut flags = if self.persistent {
             FWPM_FILTER_FLAG_PERSISTENT
         } else {
             FWPM_FILTER_FLAG_NONE
         };
+        if self.boot_time {
+            flags |= FWPM_FILTER_FLAG_BOOTTIME;
+        }
         if self.hard {
             flags |= FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT;
         }
@@ -256,6 +284,7 @@ pub fn describe_added(
         "action": action_name(spec.action),
         "hard": spec.hard,
         "persistent": spec.persistent,
+        "boot_time": spec.boot_time,
         "weight": spec.weight,
         "service": spec.service,
         "sids": storage.sid_strings,

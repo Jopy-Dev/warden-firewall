@@ -18,7 +18,7 @@ pub const PROVIDER_KEY: GUID = GUID::from_u128(0x8f3c_1a52_6b7e_4d21_9a4f_3e5d_2
 pub const SUBLAYER_KEY: GUID = GUID::from_u128(0x8f3c_1a52_6b7e_4d21_9a4f_3e5d_2c1b_0a02);
 
 /// The ALE authorization layers the PoCs use, by command-line name.
-const LAYERS: [(&str, GUID); 6] = [
+pub const LAYERS: [(&str, GUID); 6] = [
     ("connect4", FWPM_LAYER_ALE_AUTH_CONNECT_V4),
     ("connect6", FWPM_LAYER_ALE_AUTH_CONNECT_V6),
     ("accept4", FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4),
@@ -28,7 +28,7 @@ const LAYERS: [(&str, GUID); 6] = [
 ];
 
 /// 64-bit FNV-1a parameters (Fowler, Noll, Vo).
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+pub const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// Seed for the second hash half; any value other than the offset basis works.
 const FNV_SECOND_SEED: u64 = 0x6c62_272e_07bb_0142;
@@ -59,7 +59,7 @@ pub fn guid_eq(left: &GUID, right: &GUID) -> bool {
         && left.data4 == right.data4
 }
 
-fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
+pub fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(seed, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME)
     })

@@ -4,6 +4,7 @@
 //! Command-line arguments: parsing, validation, and the options of each command.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
@@ -12,9 +13,13 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 
 use crate::address::parse_subnet;
 use crate::events::EventOptions;
+use crate::exchange::Drill;
 use crate::filter::FilterSpec;
 use crate::keys;
 use crate::load::LoadOptions;
+use crate::policy::Policy;
+use crate::serve::ServeOptions;
+use crate::watch::{parse_cells, WatchOptions};
 
 const COMMANDS: &[&str] = &[
     "setup",
@@ -28,11 +33,18 @@ const COMMANDS: &[&str] = &[
     "events",
     "etw",
     "load",
+    "serve",
+    "watch",
+    "sessions",
+    "crash",
+    "lock",
+    "others",
 ];
-const FLAGS: &[&str] = &["--persistent", "--hard", "--udp", "--listen"];
+const FLAGS: &[&str] = &["--persistent", "--boot-time", "--hard", "--udp", "--listen"];
 pub const DEFAULT_MEASURE_SECONDS: u64 = 5;
 const DEFAULT_QUEUE: usize = 4096;
 const DEFAULT_RATE: u32 = 1000;
+const DEFAULT_INTERVAL_US: u64 = 4000;
 const PROTOCOL_TCP: u8 = 6;
 const PROTOCOL_UDP: u8 = 17;
 const EXIT_INVALID_ARGUMENTS: i32 = 2;
@@ -111,12 +123,17 @@ pub fn filter_spec(args: &Args) -> Result<FilterSpec, String> {
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
     };
+    let name = args.get("--name").ok_or("--name is required")?.to_owned();
+    let layer = keys::layer_from_name(layer_text).ok_or(format!("unknown layer {layer_text}"))?;
+    if args.flag("--persistent") && args.flag("--boot-time") {
+        return Err(String::from(
+            "a filter is persistent or boot-time; for both add two filters",
+        ));
+    }
     Ok(FilterSpec {
-        name: args.get("--name").ok_or("--name is required")?.to_owned(),
-        layer: keys::layer_from_name(layer_text).ok_or(format!("unknown layer {layer_text}"))?,
-        action,
         hard: args.flag("--hard"),
         persistent: args.flag("--persistent"),
+        boot_time: args.flag("--boot-time"),
         weight: args.number::<u64>("--weight")?,
         service: args.get("--service").map(str::to_owned),
         sid: args.get("--sid").map(str::to_owned),
@@ -125,6 +142,7 @@ pub fn filter_spec(args: &Args) -> Result<FilterSpec, String> {
         remote_port: args.number::<u16>("--remote-port")?,
         local_port: args.number::<u16>("--local-port")?,
         protocol: parse_protocol(args.get("--protocol"))?,
+        ..FilterSpec::base(name, layer, action)
     })
 }
 
@@ -150,12 +168,39 @@ pub fn load_options(args: &Args) -> Result<LoadOptions, String> {
     })
 }
 
+fn read_file(args: &Args, option: &str) -> Result<String, String> {
+    let path = args.get(option).ok_or(format!("{option} is required"))?;
+    std::fs::read_to_string(path).map_err(|error| format!("{option}: {error}"))
+}
+
+pub fn serve_options(args: &Args) -> Result<ServeOptions, String> {
+    let mut drill = Drill::default();
+    for word in args.get("--arm").unwrap_or_default().split_whitespace() {
+        drill.arm(word)?;
+    }
+    Ok(ServeOptions {
+        policy: Policy::parse(&read_file(args, "--policy")?)?,
+        state_path: PathBuf::from(args.get("--state").ok_or("--state is required")?),
+        drill,
+    })
+}
+
+pub fn watch_options(args: &Args) -> Result<WatchOptions, String> {
+    let interval_us = args.number("--interval-us")?.unwrap_or(DEFAULT_INTERVAL_US);
+    Ok(WatchOptions {
+        cells: parse_cells(&read_file(args, "--cells")?)?,
+        interval: Duration::from_micros(interval_us),
+    })
+}
+
 /// Checks the options of commands that need more than one of them.
 fn validate(args: &Args) -> Result<(), String> {
     match args.command.as_str() {
         "add" | "hold" => filter_spec(args).map(drop),
         "events" => event_options(args).map(drop),
         "load" => load_options(args).map(drop),
+        "serve" => serve_options(args).map(drop),
+        "watch" => watch_options(args).map(drop),
         _ => Ok(()),
     }
 }

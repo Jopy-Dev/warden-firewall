@@ -31,9 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PoC scripts `Poc16-ServiceCases.ps1` and `Poc16-ServiceMoves.ps1`: test service filters with other accounts, a restricted SID, impersonation, delegated traffic, changed hosting, restarts, and reused process IDs.
 - `ipc-lab`: a small engine that takes commands over two named pipes, and clients that try to change its policy or to disturb it, also under other accounts.
 - PoC script `Poc14-IpcHardening.ps1`: tests who can control this engine, and how it copes with bad messages, floods, and a pipe name that another program has taken.
+- `wfp-lab serve` and `wfp-lab watch`: an engine that switches whole filter sets between modes and profiles and repairs them, and a prober that reports the order of outcomes per connection.
+- `wfp-lab`: boot-time filters, the commands `sessions`, `crash`, `lock`, and `others`, and `recover --state`, which also turns off a running `serve`.
+- PoC scripts `Poc08-ModeChanges.ps1` and `Poc08-RestartCase.ps1`: test changes of mode and profile with kills, refused changes, damaged files, and changes by other programs, a restart of Windows in the middle of a change, and boot-time filters.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
+
+### Changed
+
+- `lab-svc` probes at most every 10 ms instead of every 100 ms.
+- `wfp-lab recover` also deletes boot-time filters.
 
 ### Fixed
 
