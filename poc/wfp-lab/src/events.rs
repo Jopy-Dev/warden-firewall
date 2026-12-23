@@ -32,7 +32,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 
 use crate::engine::{check, free_entries, Engine, Failure};
 use crate::keys::{guid_string, layer_name};
-use crate::net_event::{copy_event, describe_event, kind_name, NetEvent, Source};
+use crate::net_event::{copy_event, describe_event, identity, kind_name, NetEvent, Source};
 use crate::stats::{Histogram, Usage};
 
 /// Filter change notifications kept for the report.
@@ -202,8 +202,13 @@ fn filter_by_id(engine: &Engine, id: u64) -> Value {
     description
 }
 
+/// Most programs and users listed per filter; events of further ones are only counted.
+const MAX_IDENTITIES: usize = 16;
+
 struct SourceTally {
     count: u64,
+    /// Events by program and user.
+    identities: BTreeMap<(String, Option<String>), u64>,
     filter: Value,
     first: Value,
     age: Histogram,
@@ -214,11 +219,16 @@ type Tally = BTreeMap<Source, SourceTally>;
 fn count_event(sources: &mut Tally, engine: &Engine, event: &NetEvent) {
     let entry = sources.entry(event.source).or_insert_with(|| SourceTally {
         count: 0,
+        identities: BTreeMap::new(),
         filter: filter_by_id(engine, event.source.filter_id),
         first: describe_event(event),
         age: Histogram::new(),
     });
     entry.count += 1;
+    let identity = identity(event);
+    if entry.identities.len() < MAX_IDENTITIES || entry.identities.contains_key(&identity) {
+        *entry.identities.entry(identity).or_default() += 1;
+    }
     entry.age.record(event.age_us);
 }
 
@@ -235,6 +245,14 @@ fn tally(receiver: &Receiver<NetEvent>, engine: &Engine, deadline: Instant) -> T
     sources
 }
 
+fn describe_identities(tally: &SourceTally) -> Vec<Value> {
+    tally
+        .identities
+        .iter()
+        .map(|((app, user), count)| json!({ "app": app, "user": user, "count": count }))
+        .collect()
+}
+
 fn describe_sources(sources: &Tally) -> Vec<Value> {
     sources
         .iter()
@@ -246,6 +264,7 @@ fn describe_sources(sources: &Tally) -> Vec<Value> {
                 "protocol": source.protocol,
                 "loopback": source.loopback,
                 "count": tally.count,
+                "identities": describe_identities(tally),
                 "filter": tally.filter,
                 "first": tally.first,
                 "age_us": tally.age.to_json(),

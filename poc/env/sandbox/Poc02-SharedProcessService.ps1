@@ -41,18 +41,23 @@ $common = @('--layer', 'connect4', '--action', 'block', '--remote-ip', $target, 
 Write-PocPhase -Name 'baseline'
 Start-Sleep -Seconds 8
 
+# The probes between two phases belong to neither of them.
+Write-PocPhase -Name 'change'
 $addA = Invoke-WfpLab -Arguments (@('add', '--name', 'poc02-block-A', '--service', 'WardenLabA') + $common)
 Write-PocPhase -Name 'blocked-A'
 Start-Sleep -Seconds 8
 
+Write-PocPhase -Name 'change'
 Invoke-WfpLab -Arguments @('delete', '--name', 'poc02-block-A') | Out-Null
 Write-PocPhase -Name 'released-1'
 Start-Sleep -Seconds 8
 
+Write-PocPhase -Name 'change'
 $addB = Invoke-WfpLab -Arguments (@('add', '--name', 'poc02-block-B', '--service', 'WardenLabB') + $common)
 Write-PocPhase -Name 'blocked-B'
 Start-Sleep -Seconds 8
 
+Write-PocPhase -Name 'change'
 Invoke-WfpLab -Arguments @('delete', '--name', 'poc02-block-B') | Out-Null
 Write-PocPhase -Name 'released-2'
 Start-Sleep -Seconds 8

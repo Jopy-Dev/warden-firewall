@@ -3,7 +3,7 @@
 
 //! M1 proof of concept: a Windows service host for controlled service-SID experiments.
 //!
-//! One executable hosts the services `WardenLabA`, `WardenLabB`, and `WardenLabC`. Register them with
+//! One executable hosts the services `WardenLabA` to `WardenLabF`. Register them with
 //! `sc.exe create <name> type= own|share binPath= "<path>\lab-svc.exe own|shared"`; services with the
 //! same binPath and `type= share` run in one process. While running, each service connects to the TCP
 //! endpoint in `HKLM\SYSTEM\CurrentControlSet\Services\<name>\Parameters\Target` (`ip:port`, default
@@ -18,6 +18,10 @@
 //! With `Probes`, a list such as `tcp:127.0.0.1:5503 udp-open:[::1]:5503`, the service probes these
 //! targets instead of `Target`, each on its own thread. With `ServePort` it answers TCP and UDP on
 //! that port, IPv4 and IPv6 (PoC-15).
+//!
+//! Probes can also impersonate `NetworkService` or leave the network work to the DNS Client, a child
+//! program, or BITS; `target` describes them. With `Responders`, a list such as
+//! `http:127.0.0.1:5580 dns:127.0.0.1:53`, the service answers downloads and lookups (PoC-16).
 //!
 //! Started outside the Service Control Manager, it prints usage and exits with code 2.
 
@@ -40,7 +44,14 @@ use windows_sys::Win32::System::Services::{
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS,
 };
 
-const SERVICE_NAMES: [&str; 3] = ["WardenLabA", "WardenLabB", "WardenLabC"];
+const SERVICE_NAMES: [&str; 6] = [
+    "WardenLabA",
+    "WardenLabB",
+    "WardenLabC",
+    "WardenLabD",
+    "WardenLabE",
+    "WardenLabF",
+];
 const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
 const NO_ERROR: u32 = 0;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -54,15 +65,20 @@ const PENDING_WAIT_HINT_MS: u32 = 3000;
 const STOP_WAIT_SLICE: Duration = Duration::from_hours(1);
 const EXIT_USAGE: i32 = 2;
 
+mod delegate;
 mod exchange;
+mod identity;
 mod opener;
+mod responder;
 mod server;
+mod socket;
 mod target;
 #[cfg(test)]
 mod tests;
 
 use opener::Opener;
-use target::{parse_targets, Target};
+use responder::Responder;
+use target::{parse_list, Probe};
 
 static SERVICE_TYPE: AtomicU32 = AtomicU32::new(SERVICE_WIN32_OWN_PROCESS);
 
@@ -130,8 +146,9 @@ struct ProbeConfig {
     interval: Duration,
     log_dir: String,
     keep_endpoints: bool,
-    probes: Result<Vec<Target>, String>,
+    probes: Result<Vec<Probe>, String>,
     serve_port: Option<u16>,
+    responders: Result<Vec<Responder>, String>,
 }
 
 impl ProbeConfig {
@@ -146,10 +163,20 @@ impl ProbeConfig {
             log_dir: poc_win::registry_string(&key, "LogDir")
                 .unwrap_or_else(|| DEFAULT_LOG_DIR.into()),
             keep_endpoints: poc_win::registry_dword(&key, "Endpoints") == Some(1),
-            probes: parse_targets(&poc_win::registry_string(&key, "Probes").unwrap_or_default()),
+            probes: parse_list(&poc_win::registry_string(&key, "Probes").unwrap_or_default()),
             serve_port: poc_win::registry_dword(&key, "ServePort")
                 .and_then(|port| u16::try_from(port).ok()),
+            responders: parse_list(
+                &poc_win::registry_string(&key, "Responders").unwrap_or_default(),
+            ),
         }
+    }
+
+    /// True when the service has a probe list or answers others, and not the single `Target`.
+    fn has_exchanges(&self) -> bool {
+        self.serve_port.is_some()
+            || self.probes != Ok(Vec::new())
+            || self.responders != Ok(Vec::new())
     }
 }
 
@@ -252,8 +279,18 @@ fn probe_until_stopped(
     0
 }
 
+fn start_responders(state: &ServiceState, log: &Arc<Logger>, responders: &[Responder]) {
+    for responder in responders {
+        let (outcome, details) = match responder::start(log, &state.name, *responder) {
+            Ok(address) => ("ok", json!({ "address": address.to_string() })),
+            Err(error) => ("error", json!({ "error": error.to_string() })),
+        };
+        log.event("responder", outcome, details);
+    }
+}
+
 /// The work of a service with a probe list or a server role.
-fn run_exchanges(state: &ServiceState, log: &Logger, config: &ProbeConfig) {
+fn run_exchanges(state: &ServiceState, log: &Arc<Logger>, config: &ProbeConfig) {
     let (outcome, targets) = match &config.probes {
         Ok(targets) => ("ok", targets.as_slice()),
         Err(_) => ("error", &[][..]),
@@ -271,6 +308,10 @@ fn run_exchanges(state: &ServiceState, log: &Logger, config: &ProbeConfig) {
     if let Some(port) = config.serve_port {
         server::serve(log, &state.name, server::ANY_HOST, port);
     }
+    match &config.responders {
+        Ok(responders) => start_responders(state, log, responders),
+        Err(error) => log.event("responder", "error", json!({ "error": error })),
+    }
     exchange::probe_all(state, log, targets, config.interval);
     state.wait_until_stopped();
     log.event("service.stop", "ok", json!({ "service": state.name }));
@@ -279,8 +320,8 @@ fn run_exchanges(state: &ServiceState, log: &Logger, config: &ProbeConfig) {
 fn probe_loop(state: &ServiceState) {
     let config = ProbeConfig::read(&state.name);
     let log_path = PathBuf::from(&config.log_dir).join(format!("lab-svc-{}.jsonl", state.name));
-    let log = Logger::open(Some(&log_path), "lab-svc");
-    if config.serve_port.is_some() || config.probes != Ok(Vec::new()) {
+    let log = Arc::new(Logger::open(Some(&log_path), "lab-svc"));
+    if config.has_exchanges() {
         run_exchanges(state, &log, &config);
         return;
     }

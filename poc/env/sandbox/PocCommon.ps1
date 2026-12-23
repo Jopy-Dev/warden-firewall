@@ -141,28 +141,37 @@ function Install-LabService {
         [string]$Target = '8.8.4.4:443',
         [int]$IntervalMs = 1000,
         [switch]$NoServiceSid,
+        [ValidateSet('unrestricted', 'restricted')][string]$SidType = 'unrestricted',
+        # Built-in account such as 'NT AUTHORITY\LocalService'; LocalSystem when not given.
+        [string]$Account = 'LocalSystem',
         # Targets such as 'tcp:127.0.0.1:5503' or 'udp-open:[::1]:5503', probed instead of -Target.
         [string[]]$Probes = @(),
         # Port on which the service answers TCP and UDP, IPv4 and IPv6; 0 for none.
         [int]$ServePort = 0,
+        # Servers such as 'http:127.0.0.1:5580' or 'dns:127.0.0.1:53' that the service runs.
+        [string[]]$Responders = @(),
+        [string]$LogFolder = $script:PocOut,
         [string]$Executable = 'C:\poc\lab-svc.exe'
     )
     $type = 'own'
     if ($Mode -eq 'shared') { $type = 'share' }
-    $create = & sc.exe create $Name 'type=' $type 'binPath=' "$Executable $Mode" 'start=' 'demand' 2>&1
+    $create = & sc.exe create $Name 'type=' $type 'binPath=' "$Executable $Mode" 'start=' 'demand' 'obj=' $Account 2>&1
     $createCode = $LASTEXITCODE
     $sidCode = $null
     if (-not $NoServiceSid) {
-        & sc.exe sidtype $Name unrestricted 2>&1 | Out-Null
+        & sc.exe sidtype $Name $SidType 2>&1 | Out-Null
         $sidCode = $LASTEXITCODE
     }
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name\Parameters"
     New-Item -Path $key -Force | Out-Null
     New-ItemProperty -Path $key -Name 'Target' -PropertyType String -Value $Target -Force | Out-Null
     New-ItemProperty -Path $key -Name 'IntervalMs' -PropertyType DWord -Value $IntervalMs -Force | Out-Null
-    New-ItemProperty -Path $key -Name 'LogDir' -PropertyType String -Value $script:PocOut -Force | Out-Null
+    New-ItemProperty -Path $key -Name 'LogDir' -PropertyType String -Value $LogFolder -Force | Out-Null
     if ($Probes.Count -gt 0) {
         New-ItemProperty -Path $key -Name 'Probes' -PropertyType String -Value ($Probes -join ' ') -Force | Out-Null
+    }
+    if ($Responders.Count -gt 0) {
+        New-ItemProperty -Path $key -Name 'Responders' -PropertyType String -Value ($Responders -join ' ') -Force | Out-Null
     }
     if ($ServePort -gt 0) {
         New-ItemProperty -Path $key -Name 'ServePort' -PropertyType DWord -Value $ServePort -Force | Out-Null
@@ -172,6 +181,7 @@ function Install-LabService {
     Write-PocEvent -EventName 'service.install' -Outcome $outcome -Details @{
         name = $Name; mode = $Mode; target = $Target; sc_create_exit = $createCode; sc_create = (($create | Out-String).Trim())
         sc_sidtype_exit = $sidCode; probes = $Probes; serve_port = $ServePort; executable = $Executable
+        account = $Account; sid_type = $SidType; responders = $Responders
     }
 }
 
@@ -218,9 +228,10 @@ function ConvertFrom-PocTimestamp {
 
 function Get-PocPhaseSummary {
     <# Counts probe outcomes per phase and source. Probes in the first GraceMs of a phase are skipped,
-       because an attempt started before the phase boundary may complete after it. -ExtraFile names
-       further logs with probe events. #>
-    param([int]$GraceMs = 1500, [string[]]$ExtraFile = @())
+       because an attempt started before the phase boundary may complete after it. -WholeProbes instead
+       skips exactly the probes that did not both start and end in the phase. -ExtraFile names further
+       logs with probe events. #>
+    param([int]$GraceMs = 1500, [switch]$WholeProbes, [string[]]$ExtraFile = @())
     $phases = @()
     foreach ($line in Get-Content -LiteralPath (Join-Path $script:PocOut 'poc.jsonl')) {
         $e = $line | ConvertFrom-Json
@@ -235,7 +246,10 @@ function Get-PocPhaseSummary {
             if ($e.event -ne 'probe') { continue }
             # lab-svc probes carry "service", script probes carry "label"; strict mode rejects missing members.
             if ($e.component -eq 'lab-svc') { $source = $e.details.service } else { $source = $e.details.label }
-            $probes += [pscustomobject]@{ Time = ConvertFrom-PocTimestamp $e.ts; Source = "$source -> $($e.details.target)"; Outcome = $e.outcome }
+            $time = ConvertFrom-PocTimestamp $e.ts
+            $started = $time
+            if ($WholeProbes) { $started = $time.AddMilliseconds(-$e.details.elapsed_ms) }
+            $probes += [pscustomobject]@{ Started = $started; Time = $time; Source = "$source -> $($e.details.target)"; Outcome = $e.outcome }
         }
     }
     $rows = @()
@@ -243,7 +257,7 @@ function Get-PocPhaseSummary {
         $start = $phases[$i].Start.AddMilliseconds($GraceMs)
         $end = [DateTimeOffset]::MaxValue
         if ($i + 1 -lt $phases.Count) { $end = $phases[$i + 1].Start }
-        $inPhase = @($probes | Where-Object { $_.Time -ge $start -and $_.Time -lt $end })
+        $inPhase = @($probes | Where-Object { $_.Started -ge $start -and $_.Time -lt $end })
         foreach ($group in ($inPhase | Group-Object Source)) {
             $rows += [pscustomobject]@{
                 phase     = $phases[$i].Name

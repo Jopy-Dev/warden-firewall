@@ -112,6 +112,11 @@ pub fn copy_event(event: &FWPM_NET_EVENT5) -> NetEvent {
     }
 }
 
+/// Path of the program and SID of the user, as the event names them.
+pub fn identity(event: &NetEvent) -> (String, Option<String>) {
+    (poc_win::decode_wide(&event.app_id), event.user.clone())
+}
+
 pub fn kind_name(kind: FWPM_NET_EVENT_TYPE) -> String {
     match kind {
         FWPM_NET_EVENT_TYPE_CLASSIFY_DROP => String::from("drop"),

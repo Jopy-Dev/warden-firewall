@@ -39,6 +39,8 @@ Start-Sleep -Seconds 2
 Test-PocTcp -Address $target -Port $port | Out-Null
 Start-Sleep -Seconds 6
 
+# The probes between two phases belong to neither of them.
+Write-PocPhase -Name 'change'
 $add = Invoke-WfpLab -Arguments @('add', '--name', 'poc01-block-A', '--layer', 'connect4', '--action', 'block',
     '--service', 'WardenLabA', '--remote-ip', $target, '--remote-port', "$port", '--protocol', 'tcp')
 Write-PocPhase -Name 'blocked-A'
@@ -46,6 +48,7 @@ Start-Sleep -Seconds 2
 Test-PocTcp -Address $target -Port $port | Out-Null
 Start-Sleep -Seconds 6
 
+Write-PocPhase -Name 'change'
 Invoke-WfpLab -Arguments @('delete', '--name', 'poc01-block-A') | Out-Null
 Write-PocPhase -Name 'released'
 Start-Sleep -Seconds 2

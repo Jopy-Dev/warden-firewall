@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lab-svc` probe lists for TCP and UDP over IPv4 and IPv6, with new and with open connections, and an echo server that answers them.
 - PoC script `Poc15-ProtocolMatrix.ps1`: tests service, program, and address filters for both protocols, both IP versions, and both directions.
 - The Windows Sandbox runner starts a script on the host with `-PeerScript`; `Send-PeerTraffic.ps1` uses this to send inbound traffic to the sandbox.
+- `lab-svc`: six test services instead of three; probes that impersonate an account, start a program, use BITS, or look up names; HTTP and DNS servers that answer them.
+- `wfp-lab events` lists the programs and accounts behind each filter.
+- PoC scripts `Poc16-ServiceCases.ps1` and `Poc16-ServiceMoves.ps1`: test service filters with other accounts, a restricted SID, impersonation, delegated traffic, changed hosting, restarts, and reused process IDs.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
@@ -35,3 +38,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `svc-inventory` no longer reports a service without a service SID as independent when another service uses the same executable.
 - `Get-SandboxProfile.ps1` now runs through the sandbox runner: it accepts the phase parameter, and its DNS time covers the lookup alone.
 - The Windows Sandbox runner waits for the shared folder before it starts a phase.
+- `Poc01-OwnProcessService.ps1` and `Poc02-SharedProcessService.ps1` no longer count a probe that ran during a filter change for the phase before it.
