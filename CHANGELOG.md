@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `wfp-lab serve` and `wfp-lab watch`: an engine that switches whole filter sets between modes and profiles and repairs them, and a prober that reports the order of outcomes per connection.
 - `wfp-lab`: boot-time filters, the commands `sessions`, `crash`, `lock`, and `others`, and `recover --state`, which also turns off a running `serve`.
 - PoC scripts `Poc08-ModeChanges.ps1` and `Poc08-RestartCase.ps1`: test changes of mode and profile with kills, refused changes, damaged files, and changes by other programs, a restart of Windows in the middle of a change, and boot-time filters.
+- PoC script `Poc07-GroupPolicy.ps1`: tests firewall rules from Group Policy against the filters of `wfp-lab serve` in every mode, also when the policy ignores local rules, and against inbound filters.
+- `Open-SandboxSession.ps1`: gives a headless sandbox a short sign-in session, which Windows needs to process Group Policy.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
