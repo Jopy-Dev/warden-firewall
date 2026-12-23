@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lab-svc`: six test services instead of three; probes that impersonate an account, start a program, use BITS, or look up names; HTTP and DNS servers that answer them.
 - `wfp-lab events` lists the programs and accounts behind each filter.
 - PoC scripts `Poc16-ServiceCases.ps1` and `Poc16-ServiceMoves.ps1`: test service filters with other accounts, a restricted SID, impersonation, delegated traffic, changed hosting, restarts, and reused process IDs.
+- `ipc-lab`: a small engine that takes commands over two named pipes, and clients that try to change its policy or to disturb it, also under other accounts.
+- PoC script `Poc14-IpcHardening.ps1`: tests who can control this engine, and how it copes with bad messages, floods, and a pipe name that another program has taken.
 - The Windows Sandbox runner saves the console output of each phase.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
