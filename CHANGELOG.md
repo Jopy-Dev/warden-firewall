@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Windows Sandbox runner saves the console output of each phase.
 - `ui-lab`: a native prototype of the planned interface with an overview, a list of 300 made-up programs, right-click menus, and a tray icon, drawn with GDI (`ui-gdi`) and with Direct2D (`ui-d2d`), and `ui-audit`, which checks an open window through UI Automation and key messages.
 - `Measure-InterfacePrototypes.ps1`: compares memory, start, and drawing time of both ways to draw and runs `ui-audit` on each.
+- `Start-PcTestSession.ps1`: tests on a real PC for filters on a Windows service, the services of the user, and packaged apps, with a preview, a key before each test, and filters that end with the script.
+- `Rehearse-PcSession.ps1`: rehearses this session in Windows Sandbox, a forced end included.
+- `app-lab`: a test program that connects to one target again and again, also inside an AppContainer that it creates and deletes.
+- `wfp-lab`: a condition for the SID of an AppContainer, `--sid user`, several layers in one command, `hold --owner-pid`, `events --own`, and the commands `products`, `conditions`, and `renew`.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
 
@@ -46,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `lab-svc` probes at most every 10 ms instead of every 100 ms.
 - `wfp-lab recover` also deletes boot-time filters.
+- `wfp-lab` no longer writes the SIDs and names of personal accounts into its output and logs.
 
 ### Fixed
 

@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "app-lab"
+version = "0.1.0"
+dependencies = [
+ "poc-win",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
 name = "ipc-lab"
 version = "0.1.0"
 dependencies = [

@@ -14,14 +14,18 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 
 use crate::address::{parse_subnet, Subnet};
-use crate::args::{filter_spec, load_options, parse_protocol, Args};
+use crate::args::{filter_specs, load_options, parse_protocol, renew_options, Args};
 use crate::etw::describe_payload;
+use crate::events::is_own;
 use crate::exchange::{Drill, Installed, Plan};
 use crate::filter::FilterSpec;
 use crate::keys::{
-    action_name, filter_key, guid_eq, guid_string, layer_from_name, layer_name, PROVIDER_KEY,
+    action_name, condition_name, filter_key, guid_eq, guid_string, layer_from_name, layer_name,
+    PROVIDER_KEY,
 };
+use crate::net_event::{describe_briefly, describe_event, short_identity, NetEvent};
 use crate::policy::{pause_filters, weight, Band, Mode, Policy};
+use crate::renew;
 use crate::state::{Limit, State, Wish};
 use crate::stats::Histogram;
 use crate::watch::{parse_cells, Kind, Track};
@@ -36,6 +40,22 @@ fn spec(persistent: bool, hard: bool) -> FilterSpec {
             FWP_ACTION_BLOCK,
         )
     }
+}
+
+fn command(name: &str, options: &[(&str, &str)], flags: &[&str]) -> Args {
+    Args {
+        command: name.to_owned(),
+        options: options
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect(),
+        flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
+    }
+}
+
+fn add(layers: &str, flags: &[&str]) -> Args {
+    let options = [("--name", "x"), ("--layer", layers), ("--action", "block")];
+    command("add", &options, flags)
 }
 
 #[test]
@@ -193,20 +213,70 @@ fn filter_flags() {
 
 #[test]
 fn a_filter_is_persistent_or_boot_time() {
-    let args = |flags: &[&str]| Args {
-        command: String::from("add"),
-        options: [
-            ("--name", "x"),
-            ("--layer", "connect4"),
-            ("--action", "block"),
-        ]
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
-        .into(),
-        flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
-    };
-    let boot_time = filter_spec(&args(&["--boot-time"])).expect("valid filter");
-    assert_eq!(boot_time.flags(), FWPM_FILTER_FLAG_BOOTTIME);
-    assert!(filter_spec(&args(&["--boot-time", "--persistent"])).is_err());
+    let boot_time = filter_specs(&add("connect4", &["--boot-time"])).expect("valid filter");
+    assert_eq!(boot_time[0].flags(), FWPM_FILTER_FLAG_BOOTTIME);
+    assert!(filter_specs(&add("connect4", &["--boot-time", "--persistent"])).is_err());
+}
+
+#[test]
+fn a_list_of_layers_gives_one_filter_for_each() {
+    let one = filter_specs(&add("connect4", &[])).expect("valid filter");
+    assert_eq!(names(&one), ["x"]);
+    let two = filter_specs(&add("connect4,connect6", &[])).expect("valid filters");
+    assert_eq!(names(&two), ["x-connect4", "x-connect6"]);
+    assert!(guid_eq(&two[0].layer, &FWPM_LAYER_ALE_AUTH_CONNECT_V4));
+    assert!(filter_specs(&add("connect4,nowhere", &[])).is_err());
+}
+
+#[test]
+fn a_private_report_names_no_address_folder_or_person() {
+    let event = NetEvent::sample("\\device\\volume3\\users\\somebody\\tool.exe");
+    assert!(describe_event(&event).to_string().contains("203.0.113.9"));
+    assert_eq!(short_identity(&event).0, "tool.exe");
+    let brief = describe_briefly(&event).to_string();
+    for hidden in ["203.0.113.9", "192.168.7.9", "somebody", "users"] {
+        assert!(!brief.contains(hidden), "{hidden} in {brief}");
+    }
+}
+
+#[test]
+fn only_the_filters_of_this_tool_count_as_own() {
+    let own = serde_json::json!({ "provider_key": guid_string(&PROVIDER_KEY) });
+    assert!(is_own(&own));
+    let other = guid_string(&filter_key("another product"));
+    assert!(!is_own(&serde_json::json!({ "provider_key": other })));
+    assert!(!is_own(&serde_json::json!({ "error": "not found" })));
+}
+
+#[test]
+fn the_filters_of_an_exchange_differ_and_reach_only_documentation_addresses() {
+    let options = renew_options(&command("renew", &[("--filters", "2000")], &[])).expect("valid");
+    let (first, second) = (renew::set('a', &options), renew::set('b', &options));
+    let mut seen = HashSet::new();
+    for spec in first.iter().chain(&second) {
+        assert!(seen.insert(spec.name.clone()), "{} twice", spec.name);
+        let Subnet::V4 { address, mask } = spec.remote[0] else {
+            panic!("an IPv4 address");
+        };
+        let [a, b, c, _] = address.to_be_bytes();
+        assert!([[192, 0, 2], [198, 51, 100], [203, 0, 113]].contains(&[a, b, c]));
+        assert_eq!(mask, u32::MAX);
+        assert!(!spec.persistent && spec.remote_port.is_some());
+    }
+    assert_eq!(seen.len(), 4000);
+    for wrong in ["0", "10001", "x"] {
+        assert!(renew_options(&command("renew", &[("--filters", wrong)], &[])).is_err());
+    }
+}
+
+#[test]
+fn conditions_have_names_only_when_the_tool_knows_them() {
+    use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_PACKAGE_ID;
+    assert_eq!(
+        condition_name(&FWPM_CONDITION_ALE_PACKAGE_ID),
+        Some("package")
+    );
+    assert_eq!(condition_name(&PROVIDER_KEY), None);
 }
 
 const POLICY: &str = r#"{"profiles": {

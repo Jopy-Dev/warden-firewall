@@ -35,6 +35,22 @@ pub struct NetEvent {
     pub age_us: u64,
 }
 
+#[cfg(test)]
+impl NetEvent {
+    /// A blocked connection of a program in the folder of a person, to a public address.
+    pub fn sample(app: &str) -> NetEvent {
+        let endpoint = |text: &str| text.parse().expect("an address with a port");
+        NetEvent {
+            source: Source::default(),
+            flags: 0,
+            endpoints: Some((endpoint("192.168.7.9:50123"), endpoint("203.0.113.9:443"))),
+            app_id: app.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            user: None,
+            age_us: 5,
+        }
+    }
+}
+
 fn source(event: &FWPM_NET_EVENT5) -> Source {
     let mut source = Source {
         kind: event.r#type,
@@ -100,7 +116,7 @@ pub fn copy_event(event: &FWPM_NET_EVENT5) -> NetEvent {
         None
     } else {
         // SAFETY: a non-null user ID points to a valid SID for the duration of the callback.
-        unsafe { poc_win::sid_to_string(header.userId.cast()) }
+        unsafe { poc_win::sid_to_string(header.userId.cast()) }.map(|sid| poc_win::public_sid(&sid))
     };
     NetEvent {
         source: source(event),
@@ -117,12 +133,28 @@ pub fn identity(event: &NetEvent) -> (String, Option<String>) {
     (poc_win::decode_wide(&event.app_id), event.user.clone())
 }
 
+/// The same without the folder of the program, which can say who the user is.
+pub fn short_identity(event: &NetEvent) -> (String, Option<String>) {
+    let (path, user) = identity(event);
+    let name = path.rsplit('\\').next().unwrap_or_default().to_owned();
+    (name, user)
+}
+
 pub fn kind_name(kind: FWPM_NET_EVENT_TYPE) -> String {
     match kind {
         FWPM_NET_EVENT_TYPE_CLASSIFY_DROP => String::from("drop"),
         FWPM_NET_EVENT_TYPE_CLASSIFY_ALLOW => String::from("allow"),
         other => format!("type {other}"),
     }
+}
+
+/// An event without addresses and folders.
+pub fn describe_briefly(event: &NetEvent) -> Value {
+    json!({
+        "flags": format!("{:#x}", event.flags),
+        "protocol": event.source.protocol,
+        "age_us": event.age_us,
+    })
 }
 
 pub fn describe_event(event: &NetEvent) -> Value {

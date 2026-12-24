@@ -8,9 +8,12 @@ use std::fmt::Write as _;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_LISTEN_V4,
-    FWPM_LAYER_ALE_AUTH_LISTEN_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_ACTION_TYPE,
+    FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ALE_PACKAGE_ID, FWPM_CONDITION_ALE_USER_ID,
+    FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
+    FWPM_CONDITION_IP_REMOTE_PORT, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    FWPM_LAYER_ALE_AUTH_LISTEN_V4, FWPM_LAYER_ALE_AUTH_LISTEN_V6,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWP_ACTION_BLOCK,
+    FWP_ACTION_PERMIT, FWP_ACTION_TYPE,
 };
 
 /// PoC provider and sublayer. Fixed keys so separate invocations find the same objects.
@@ -25,6 +28,17 @@ pub const LAYERS: [(&str, GUID); 6] = [
     ("accept6", FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6),
     ("listen4", FWPM_LAYER_ALE_AUTH_LISTEN_V4),
     ("listen6", FWPM_LAYER_ALE_AUTH_LISTEN_V6),
+];
+
+/// The conditions that this tool can set.
+const CONDITIONS: [(&str, GUID); 7] = [
+    ("program", FWPM_CONDITION_ALE_APP_ID),
+    ("user", FWPM_CONDITION_ALE_USER_ID),
+    ("package", FWPM_CONDITION_ALE_PACKAGE_ID),
+    ("remote address", FWPM_CONDITION_IP_REMOTE_ADDRESS),
+    ("remote port", FWPM_CONDITION_IP_REMOTE_PORT),
+    ("local port", FWPM_CONDITION_IP_LOCAL_PORT),
+    ("protocol", FWPM_CONDITION_IP_PROTOCOL),
 ];
 
 /// 64-bit FNV-1a parameters (Fowler, Noll, Vo).
@@ -87,6 +101,13 @@ pub fn layer_name(guid: &GUID) -> String {
         .iter()
         .find(|(_, known)| guid_eq(known, guid))
         .map_or_else(|| guid_string(guid), |(name, _)| (*name).to_owned())
+}
+
+/// `None` for conditions that this tool does not use.
+pub fn condition_name(guid: &GUID) -> Option<&'static str> {
+    CONDITIONS
+        .iter()
+        .find_map(|(name, known)| guid_eq(known, guid).then_some(*name))
 }
 
 pub fn action_name(action: FWP_ACTION_TYPE) -> &'static str {

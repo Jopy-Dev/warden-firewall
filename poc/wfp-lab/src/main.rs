@@ -7,23 +7,33 @@
 //! wfp-lab setup     [--persistent] [--sublayer-weight N]
 //! wfp-lab add       --name N --layer connect4|connect6|accept4|accept6|listen4|listen6
 //!                   --action block|permit [--hard] [--persistent | --boot-time] [--weight N]
-//!                   [--service NAME] [--sid SID] [--app PATH]
+//!                   [--service NAME] [--sid SID|user] [--app PATH] [--package SID]
 //!                   [--remote-ip ADDRESS[/LEN][,...]] [--remote-port N] [--local-port N]
 //!                   [--protocol tcp|udp|N]
-//! wfp-lab hold      --seconds N  <add options>    dynamic session: filters vanish when the process ends
+//!                                                 `--sid user` is the account that runs this tool;
+//!                                                 `--layer connect4,connect6` adds one for each
+//! wfp-lab hold      --seconds N [--owner-pid N] <add options>
+//!                                                 dynamic session: filters vanish when the process
+//!                                                 ends, at the latest with the owner process
 //! wfp-lab delete    --name N
 //! wfp-lab list      [--boot-time]                 all filters of the PoC provider, or only those
 //! wfp-lab sublayers
 //! wfp-lab recover   [--state FILE]                deletes every object of the PoC provider; with a
 //!                                                 mode file, also tells a running `serve` to stay off
 //! wfp-lab others                                  keys of the filters of everyone else
+//! wfp-lab products                                number of filters of each product
+//! wfp-lab conditions [--layer NAME]               conditions that Windows offers at a layer
+//! wfp-lab renew     [--filters N] [--rounds N] [--persistent]
+//!                                                 time to exchange many filters for as many others
 //! wfp-lab sessions                                what one session may do with objects of another
 //! wfp-lab crash     --layout fixed-first|dynamic-first|single [--wait-ms N]
 //!                                                 waits in an open transaction to be killed
 //! wfp-lab lock      [--wait-ms N] [--seconds N]   how long the cleanup after it takes
 //! wfp-lab token     --pid N
-//! wfp-lab events    --seconds N [--keywords N] [--queue N] [--callback-delay-ms N]
-//!                                                 receives net events and filter changes
+//! wfp-lab events    --seconds N [--own [--program NAME]] [--keywords N] [--queue N]
+//!                   [--callback-delay-ms N]       receives net events and filter changes; `--own`
+//!                                                 describes only those of this tool's filters and
+//!                                                 of one test program
 //! wfp-lab etw       --seconds N                   receives TCP/IP trace events
 //! wfp-lab load      --target IP:PORT [--rate N] [--seconds N] [--threads N] [--udp]
 //!                   [--listen] [--bulk-mb N]      only at a blocked or a loopback target
@@ -33,7 +43,8 @@
 //!                                                 order of outcomes per connection, see `watch`
 //! Global: --log PATH (default: $WARDEN_POC_LOG, else wfp-lab.jsonl in the current folder)
 //! ```
-//! Results are printed to standard output as JSON. Exit code 0 on success, 1 on a failed call,
+//! Accounts of persons appear in no output, only that it was one. Results are printed to standard
+//! output as JSON. Exit code 0 on success, 1 on a failed call,
 //! 2 on invalid arguments.
 
 mod address;
@@ -47,11 +58,13 @@ mod keys;
 mod load;
 mod net_event;
 mod policy;
+mod renew;
 mod serve;
 mod sessions;
 mod sid;
 mod state;
 mod stats;
+mod survey;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -62,12 +75,17 @@ use std::time::{Duration, Instant};
 
 use poc_log::Logger;
 use serde_json::{json, Value};
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+};
 
 use args::{
-    event_options, filter_spec, load_options, parse_or_exit, serve_options, watch_options, Args,
-    DEFAULT_MEASURE_SECONDS,
+    event_options, filter_specs, layer, load_options, parse_or_exit, renew_options, serve_options,
+    watch_options, Args, DEFAULT_MEASURE_SECONDS,
 };
 use engine::{Engine, Failure, DEFAULT_SUBLAYER_WEIGHT};
+use filter::FilterSpec;
 use policy::Mode;
 use state::{State, Wish};
 
@@ -96,8 +114,30 @@ fn in_transaction(
     }
 }
 
+/// Waits until a process ends, at most for `time`; returns whether it ended.
+fn wait_for_process(pid: u32, time: Duration) -> Result<bool, Failure> {
+    let milliseconds = u32::try_from(time.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: a plain handle-returning call; the handle is checked, used here, and closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return Err(Failure {
+                api: "OpenProcess",
+                code: poc_win::last_error(),
+            });
+        }
+        let ended = WaitForSingleObject(process, milliseconds) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        Ok(ended)
+    }
+}
+
+fn add_all(engine: &Engine, specs: &[FilterSpec]) -> Result<Vec<Value>, Failure> {
+    specs.iter().map(|spec| engine.add_filter(spec)).collect()
+}
+
 fn hold(args: &Args, log: &Logger) -> Result<Value, Failure> {
-    let spec = filter_spec(args).map_err(|_| INVALID_ARGUMENT)?;
+    let specs = filter_specs(args).map_err(|_| INVALID_ARGUMENT)?;
     let seconds = args
         .number::<u64>("--seconds")
         .ok()
@@ -106,8 +146,8 @@ fn hold(args: &Args, log: &Logger) -> Result<Value, Failure> {
     let engine = Engine::open(true)?;
     let added = in_transaction(&engine, |e| {
         let setup = e.setup(false, DEFAULT_SUBLAYER_WEIGHT)?;
-        let filter = e.add_filter(&spec)?;
-        Ok(json!({ "setup": setup, "filter": filter }))
+        let filters = add_all(e, &specs)?;
+        Ok(json!({ "setup": setup, "filters": filters }))
     })?;
     log.event(
         "hold.start",
@@ -115,8 +155,19 @@ fn hold(args: &Args, log: &Logger) -> Result<Value, Failure> {
         json!({ "seconds": seconds, "added": added }),
     );
     println!("{}", json!({ "holding": added, "seconds": seconds }));
-    std::thread::sleep(Duration::from_secs(seconds));
-    log.event("hold.end", "ok", json!({ "seconds": seconds }));
+    let time = Duration::from_secs(seconds);
+    let owner = args.number::<u32>("--owner-pid").ok().flatten();
+    let owner_ended = if let Some(pid) = owner {
+        wait_for_process(pid, time)?
+    } else {
+        std::thread::sleep(time);
+        false
+    };
+    log.event(
+        "hold.end",
+        "ok",
+        json!({ "seconds": seconds, "owner_ended": owner_ended }),
+    );
     // The dynamic session closes when `engine` drops; BFE then deletes its objects.
     Ok(json!({ "held_seconds": seconds }))
 }
@@ -152,6 +203,12 @@ fn examine(args: &Args) -> Result<Value, Failure> {
             sessions::lock(wait_ms(args)?, seconds.unwrap_or(DEFAULT_MEASURE_SECONDS))
         }
         "others" => Engine::open(false)?.other_filters().map(Value::from),
+        "products" => survey::products(&Engine::open(false)?),
+        "conditions" => {
+            let key = layer(args).map_err(|_| INVALID_ARGUMENT)?;
+            survey::conditions(&Engine::open(false)?, &key)
+        }
+        "renew" => renew::run(&renew_options(args).map_err(|_| INVALID_ARGUMENT)?),
         _ => Err(INVALID_ARGUMENT),
     }
 }
@@ -184,8 +241,16 @@ fn run(args: &Args, log: &Logger) -> Result<Value, Failure> {
             })
         }
         "add" => {
-            let spec = filter_spec(args).map_err(|_| INVALID_ARGUMENT)?;
-            in_transaction(&Engine::open(false)?, |e| e.add_filter(&spec))
+            let specs = filter_specs(args).map_err(|_| INVALID_ARGUMENT)?;
+            in_transaction(&Engine::open(false)?, |e| {
+                let mut added = add_all(e, &specs)?;
+                // One filter is reported by itself, several as a list.
+                Ok(if added.len() == 1 {
+                    added.remove(0)
+                } else {
+                    Value::from(added)
+                })
+            })
         }
         "hold" => hold(args, log),
         "delete" => {

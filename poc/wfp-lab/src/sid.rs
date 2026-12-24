@@ -40,7 +40,25 @@ fn describe(entry: &SID_AND_ATTRIBUTES) -> Value {
             poc_win::sid_account(entry.Sid),
         )
     };
-    json!({ "sid": sid, "account": account, "attributes": format!("{:#010x}", entry.Attributes) })
+    let personal = sid.as_deref().is_some_and(poc_win::is_personal_sid);
+    json!({
+        "sid": sid.as_deref().map(poc_win::public_sid),
+        "account": account.filter(|_| !personal),
+        "attributes": format!("{:#010x}", entry.Attributes),
+    })
+}
+
+/// SID of the account that runs this program.
+pub fn own_user() -> Result<String, Failure> {
+    let token = open_token(std::process::id())?;
+    let buffer = token_info(&token, TokenUser, "GetTokenInformation(TokenUser)")?;
+    // SAFETY: TokenUser fills a TOKEN_USER with a valid SID at the start of the buffer.
+    unsafe { poc_win::sid_to_string((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid) }.ok_or(
+        Failure {
+            api: "ConvertSidToStringSidW",
+            code: last_error(),
+        },
+    )
 }
 
 fn token_info(

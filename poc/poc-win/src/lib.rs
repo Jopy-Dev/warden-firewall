@@ -170,6 +170,25 @@ pub unsafe fn sid_to_string(sid: PSID) -> Option<String> {
     }
 }
 
+/// Whether a SID names an account or group of this computer or its organization, which says who the
+/// user is. SIDs of Windows itself, of services, and of sign-in sessions do not.
+#[must_use]
+pub fn is_personal_sid(sid: &str) -> bool {
+    const LOCAL_OR_DOMAIN: &str = "S-1-5-21-";
+    const CLOUD: &str = "S-1-12-1-";
+    sid.starts_with(LOCAL_OR_DOMAIN) || sid.starts_with(CLOUD)
+}
+
+/// A SID for a log: the text itself, or a placeholder when it would name a person.
+#[must_use]
+pub fn public_sid(sid: &str) -> String {
+    String::from(if is_personal_sid(sid) {
+        "account of this computer"
+    } else {
+        sid
+    })
+}
+
 /// `DOMAIN\name` of a SID, when the account database knows it.
 ///
 /// # Safety

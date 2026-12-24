@@ -333,7 +333,7 @@ impl Engine {
     }
 
     /// Every filter of Windows, the boot-time ones included (measured in PoC-08).
-    fn for_each_filter(&self, visit: impl FnMut(&FWPM_FILTER0)) -> Result<(), Failure> {
+    pub fn for_each_filter(&self, visit: impl FnMut(&FWPM_FILTER0)) -> Result<(), Failure> {
         self.enumerate(null(), visit)
     }
 

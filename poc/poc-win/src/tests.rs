@@ -1,7 +1,7 @@
 // Licensed under the GNU General Public License v3.0. © 2026 Mark Jommer.
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{byte_len, decode_wide, from_wide, service_sid, utc_timestamp, wide};
+use super::{byte_len, decode_wide, from_wide, public_sid, service_sid, utc_timestamp, wide};
 
 #[test]
 fn wide_round_trip() {
@@ -33,6 +33,21 @@ fn service_sid_of_known_service() {
     // Service SIDs are derived from the name, so this holds on every Windows installation.
     let sid = service_sid("BFE").expect("BFE has a service SID");
     assert!(sid.starts_with("S-1-5-80-"));
+}
+
+#[test]
+fn accounts_of_persons_are_hidden() {
+    for personal in ["S-1-5-21-1-2-3-1001", "S-1-12-1-1-2-3-4"] {
+        assert!(!public_sid(personal).contains("S-1"), "{personal}");
+    }
+    for public in [
+        "S-1-5-18",
+        "S-1-5-80-1-2-3-4-5",
+        "S-1-15-2-1",
+        "S-1-5-5-0-99",
+    ] {
+        assert_eq!(public_sid(public), public);
+    }
 }
 
 #[test]

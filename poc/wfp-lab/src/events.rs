@@ -6,7 +6,9 @@
 //!
 //! The callback copies the fields a monitor needs into a bounded queue; the main thread counts them
 //! by filter and looks each filter up once. When the queue is full, events are dropped and counted.
-//! Samples hold application paths and addresses, so run this only in a disposable environment.
+//! Samples hold application paths and addresses, so run this only in a disposable environment, or
+//! with `--own`: then it describes only events of the filters of this tool, without addresses and
+//! folders, and only counts everything else.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -31,8 +33,11 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 
 use crate::engine::{check, free_entries, Engine, Failure};
-use crate::keys::{guid_string, layer_name};
-use crate::net_event::{copy_event, describe_event, identity, kind_name, NetEvent, Source};
+use crate::keys::{guid_string, layer_name, PROVIDER_KEY};
+use crate::net_event::{
+    copy_event, describe_briefly, describe_event, identity, kind_name, short_identity, NetEvent,
+    Source,
+};
 use crate::stats::{Histogram, Usage};
 
 /// Filter change notifications kept for the report.
@@ -45,6 +50,10 @@ pub struct EventOptions {
     pub queue: usize,
     /// Extra time per callback, to see what a slow subscriber does to BFE.
     pub callback_delay: Duration,
+    /// Describe only the events of this tool's own filters.
+    pub own: bool,
+    /// With `own`: a test program whose events are described too, whoever's filter blocked it.
+    pub program: Option<String>,
 }
 
 struct Shared {
@@ -216,33 +225,79 @@ struct SourceTally {
 
 type Tally = BTreeMap<Source, SourceTally>;
 
-fn count_event(sources: &mut Tally, engine: &Engine, event: &NetEvent) {
-    let entry = sources.entry(event.source).or_insert_with(|| SourceTally {
-        count: 0,
-        identities: BTreeMap::new(),
-        filter: filter_by_id(engine, event.source.filter_id),
-        first: describe_event(event),
-        age: Histogram::new(),
-    });
-    entry.count += 1;
-    let identity = identity(event);
-    if entry.identities.len() < MAX_IDENTITIES || entry.identities.contains_key(&identity) {
-        *entry.identities.entry(identity).or_default() += 1;
-    }
-    entry.age.record(event.age_us);
+/// Whether the description of a filter names the provider of this tool.
+pub fn is_own(filter: &Value) -> bool {
+    filter["provider_key"].as_str() == Some(guid_string(&PROVIDER_KEY).as_str())
 }
 
-/// Counts events by source until `deadline`.
-fn tally(receiver: &Receiver<NetEvent>, engine: &Engine, deadline: Instant) -> Tally {
-    let mut sources = Tally::new();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        // The sender lives as long as the leaked context, so an error can only mean "timed out".
-        let Ok(event) = receiver.recv_timeout(left) else {
-            break;
-        };
-        count_event(&mut sources, engine, &event);
+/// Counts events, and keeps details only of those that it may report.
+struct Counter<'a> {
+    engine: &'a Engine,
+    options: &'a EventOptions,
+    sources: Tally,
+    /// Description of each filter, looked up once while the filter exists.
+    filters: BTreeMap<u64, Value>,
+    foreign: u64,
+}
+
+impl Counter<'_> {
+    /// Without `--own` everything may be reported; with it, only blocks by a filter of this tool,
+    /// and those of the one test program that `--program` names.
+    fn may_report(&self, filter: &Value, program: &str) -> bool {
+        !self.options.own
+            || is_own(filter)
+            || self
+                .options
+                .program
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(program))
     }
-    sources
+
+    fn count(&mut self, event: &NetEvent) {
+        let engine = self.engine;
+        let id = event.source.filter_id;
+        let filter = self
+            .filters
+            .entry(id)
+            .or_insert_with(|| filter_by_id(engine, id))
+            .clone();
+        let short = short_identity(event);
+        if !self.may_report(&filter, &short.0) {
+            self.foreign += 1;
+            return;
+        }
+        let (identity, first): (_, fn(&NetEvent) -> Value) = if self.options.own {
+            (short, describe_briefly)
+        } else {
+            (identity(event), describe_event)
+        };
+        let entry = self
+            .sources
+            .entry(event.source)
+            .or_insert_with(|| SourceTally {
+                count: 0,
+                identities: BTreeMap::new(),
+                filter,
+                first: first(event),
+                age: Histogram::new(),
+            });
+        entry.count += 1;
+        if entry.identities.len() < MAX_IDENTITIES || entry.identities.contains_key(&identity) {
+            *entry.identities.entry(identity).or_default() += 1;
+        }
+        entry.age.record(event.age_us);
+    }
+
+    /// Counts events by source until `deadline`.
+    fn receive(&mut self, receiver: &Receiver<NetEvent>, deadline: Instant) {
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            // The sender lives as long as the leaked context, so an error can only mean "timed out".
+            let Ok(event) = receiver.recv_timeout(left) else {
+                break;
+            };
+            self.count(&event);
+        }
+    }
 }
 
 fn describe_identities(tally: &SourceTally) -> Vec<Value> {
@@ -298,11 +353,18 @@ pub fn run(options: &EventOptions, log: &Logger) -> Result<Value, Failure> {
     );
 
     let deadline = Instant::now() + Duration::from_secs(options.seconds);
-    let mut sources = tally(&receiver, &engine, deadline);
+    let mut counter = Counter {
+        engine: &engine,
+        options,
+        sources: Tally::new(),
+        filters: BTreeMap::new(),
+        foreign: 0,
+    };
+    counter.receive(&receiver, deadline);
     let usage = Usage::now()?.since(start);
     unsubscribe(&engine, &handles);
     for event in receiver.try_iter() {
-        count_event(&mut sources, &engine, &event);
+        counter.count(&event);
     }
     if options.keywords.is_some() {
         set_keywords(&engine, original)?;
@@ -313,6 +375,7 @@ pub fn run(options: &EventOptions, log: &Logger) -> Result<Value, Failure> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     Ok(json!({
+        "events_of_others": options.own.then_some(counter.foreign),
         "seconds": options.seconds,
         "queue": options.queue,
         "keywords_at_start": original,
@@ -320,7 +383,7 @@ pub fn run(options: &EventOptions, log: &Logger) -> Result<Value, Failure> {
         "received": shared.received.load(Ordering::Relaxed),
         "dropped_by_queue": shared.dropped.load(Ordering::Relaxed),
         "usage": usage,
-        "sources": describe_sources(&sources),
-        "filter_changes": changes,
+        "sources": describe_sources(&counter.sources),
+        "filter_changes": if options.own { Value::from(changes.len()) } else { Value::from(changes) },
     }))
 }

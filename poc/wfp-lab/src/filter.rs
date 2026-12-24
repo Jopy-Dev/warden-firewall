@@ -11,25 +11,29 @@ use serde_json::{json, Value};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FwpmGetAppIdFromFileName0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ALE_USER_ID,
-    FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
-    FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_BOOTTIME,
-    FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_NONE, FWPM_FILTER_FLAG_PERSISTENT,
-    FWP_ACTION_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE,
-    FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK,
-    FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
+    FwpmGetAppIdFromFileName0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ALE_PACKAGE_ID,
+    FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL,
+    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER_CONDITION0,
+    FWPM_FILTER_FLAG_BOOTTIME, FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT, FWPM_FILTER_FLAG_NONE,
+    FWPM_FILTER_FLAG_PERSISTENT, FWP_ACTION_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE,
+    FWP_CONDITION_VALUE0_0, FWP_DATA_TYPE, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID,
+    FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK,
+    FWP_V6_ADDR_MASK,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, PSID};
 
 use crate::address::Subnet;
 use crate::engine::{check, free_entries, Failure};
 use crate::keys::{action_name, guid_string, layer_name};
+use crate::sid::own_user;
 
 /// Win32 `ERROR_NONE_MAPPED`: the service name does not resolve to a service SID.
 const ERROR_NONE_MAPPED: u32 = 1332;
+/// Stands for the account that runs this tool, so that its SID appears in no command and no log.
+const OWN_USER: &str = "user";
 
 /// A filter to add.
 pub struct FilterSpec {
@@ -44,6 +48,8 @@ pub struct FilterSpec {
     pub service: Option<String>,
     pub sid: Option<String>,
     pub app: Option<String>,
+    /// SID of an `AppContainer`.
+    pub package: Option<String>,
     pub remote: Vec<Subnet>,
     pub remote_port: Option<u16>,
     pub local_port: Option<u16>,
@@ -66,6 +72,7 @@ impl FilterSpec {
             service: None,
             sid: None,
             app: None,
+            package: None,
             remote: Vec::new(),
             remote_port: None,
             local_port: None,
@@ -111,6 +118,7 @@ pub struct ConditionStorage {
     sd_blobs: Vec<FWP_BYTE_BLOB>,
     sd_buffers: Vec<PSECURITY_DESCRIPTOR>,
     app_ids: Vec<*mut FWP_BYTE_BLOB>,
+    packages: Vec<PSID>,
     subnets_v4: Vec<FWP_V4_ADDR_AND_MASK>,
     subnets_v6: Vec<FWP_V6_ADDR_AND_MASK>,
     pub weight: Option<u64>,
@@ -128,8 +136,13 @@ impl ConditionStorage {
             })?;
             storage.push_sd(&sid)?;
         }
-        if let Some(sid) = &spec.sid {
-            storage.push_sd(sid)?;
+        match spec.sid.as_deref() {
+            Some(OWN_USER) => storage.push_sd(&own_user()?)?,
+            Some(sid) => storage.push_sd(sid)?,
+            None => {}
+        }
+        if let Some(sid) = &spec.package {
+            storage.push_package(sid)?;
         }
         if let Some(path) = &spec.app {
             storage.push_app_id(path)?;
@@ -161,6 +174,11 @@ impl ConditionStorage {
                     v.byteBlob = pointer;
                 },
             ));
+        }
+        for &pointer in &self.packages {
+            conditions.push(condition(FWPM_CONDITION_ALE_PACKAGE_ID, FWP_SID, |v| {
+                v.sid = pointer.cast();
+            }));
         }
         self.push_remote_conditions(&mut conditions);
         let ports = [
@@ -238,7 +256,21 @@ impl ConditionStorage {
             size,
             data: descriptor.cast(),
         });
-        self.sid_strings.push(sid.to_owned());
+        self.sid_strings.push(poc_win::public_sid(sid));
+        Ok(())
+    }
+
+    fn push_package(&mut self, sid: &str) -> Result<(), Failure> {
+        let text = wide(sid);
+        let mut package: PSID = null_mut();
+        // SAFETY: a NUL-terminated string and an out-pointer; freed with LocalFree in Drop.
+        if unsafe { ConvertStringSidToSidW(text.as_ptr(), &raw mut package) } == 0 {
+            return Err(Failure {
+                api: "ConvertStringSidToSidW",
+                code: last_error(),
+            });
+        }
+        self.packages.push(package);
         Ok(())
     }
 
@@ -259,6 +291,10 @@ impl Drop for ConditionStorage {
         for descriptor in &self.sd_buffers {
             // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
             unsafe { LocalFree(*descriptor as HLOCAL) };
+        }
+        for package in &self.packages {
+            // SAFETY: allocated by ConvertStringSidToSidW.
+            unsafe { LocalFree(*package as HLOCAL) };
         }
         for blob in &self.app_ids {
             free_entries((*blob).cast());
@@ -289,6 +325,7 @@ pub fn describe_added(
         "service": spec.service,
         "sids": storage.sid_strings,
         "app": spec.app.as_deref().map(poc_log::redact),
+        "package": spec.package,
         "remote": remote,
         "remote_port": spec.remote_port,
         "local_port": spec.local_port,
