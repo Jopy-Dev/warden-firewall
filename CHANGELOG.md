@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PoC script `Poc07-GroupPolicy.ps1`: tests firewall rules from Group Policy against the filters of `wfp-lab serve` in every mode, also when the policy ignores local rules, and against inbound filters.
 - `Open-SandboxSession.ps1`: gives a headless sandbox a short sign-in session, which Windows needs to process Group Policy.
 - The Windows Sandbox runner saves the console output of each phase.
+- `ui-lab`: a native prototype of the planned interface with an overview, a list of 300 made-up programs, right-click menus, and a tray icon, drawn with GDI (`ui-gdi`) and with Direct2D (`ui-d2d`), and `ui-audit`, which checks an open window through UI Automation and key messages.
+- `Measure-InterfacePrototypes.ps1`: compares memory, start, and drawing time of both ways to draw and runs `ui-audit` on each.
 - Unit tests, clippy pedantic workspace lints, a cargo-deny policy, and PSScriptAnalyzer settings.
 - GPL-3.0 license, NOTICE file, and license headers in every source file.
 
